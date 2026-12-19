@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.0';
+const APP_VERSION = '1.1';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -37,7 +37,7 @@ const DEFAULT_LISTS = [
   ['Longer term', 'longterm', '🌱'],
 ];
 const REPEATS = { none: 'Does not repeat', daily: 'Every day', weekly: 'Every week', fortnightly: 'Every fortnight',
-  monthly: 'Every month', yearly: 'Every year', weekdays: 'Set days of the week' };
+  monthly: 'Every month', quarterly: 'Every 3 months', yearly: 'Every year', weekdays: 'Set days of the week' };
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -73,6 +73,7 @@ function nextDate(repeat, from) {
   if (t === 'weekly') return addDays(from, 7);
   if (t === 'fortnightly') return addDays(from, 14);
   if (t === 'monthly') return addMonths(from, 1);
+  if (t === 'quarterly') return addMonths(from, 3);
   if (t === 'yearly') return addMonths(from, 12);
   if (t === 'weekdays') {
     const days = repeat.days?.length ? repeat.days : [0, 1, 2, 3, 4, 5, 6];
@@ -261,8 +262,10 @@ function parseQuick(text) {
     if (w === 'every' || w === 'each') {
       const map = { day: 'daily', week: 'weekly', fortnight: 'fortnightly', month: 'monthly', year: 'yearly' };
       if (map[nx]) { out.repeat = { type: map[nx] }; used.add(i); used.add(i + 1); i++; continue; }
+      if ((nx === '3' || nx === 'three') && /^months?$/.test((words[i + 2] || '').toLowerCase())) { out.repeat = { type: 'quarterly' }; used.add(i); used.add(i + 1); used.add(i + 2); i += 2; continue; }
+      if (nx === 'quarter') { out.repeat = { type: 'quarterly' }; used.add(i); used.add(i + 1); i++; continue; }
     }
-    if (['daily', 'weekly', 'fortnightly', 'monthly', 'yearly', 'annually'].includes(w)) {
+    if (['daily', 'weekly', 'fortnightly', 'monthly', 'quarterly', 'yearly', 'annually'].includes(w)) {
       out.repeat = { type: w === 'annually' ? 'yearly' : w }; used.add(i); continue;
     }
     if (['!high', '!!', 'p1', '!urgent'].includes(w)) { out.priority = 'high'; used.add(i); continue; }
@@ -889,8 +892,9 @@ function parseTodoistDate(str) {
   const out = { date: null, time: null, repeat: null };
   if (!str) return out;
   const s = str.toLowerCase().replace(/!/g, '');
-  if (/\bevery\b|\beach\b|\bdaily\b|\bweekly\b|\bmonthly\b|\byearly\b|\bannually\b/.test(s)) {
+  if (/\bevery\b|\beach\b|\bdaily\b|\bweekly\b|\bmonthly\b|\bquarterly\b|\byearly\b|\bannually\b/.test(s)) {
     if (/year|annual/.test(s)) out.repeat = { type: 'yearly' };
+    else if (/\b(3|three) months?\b|quarter/.test(s)) out.repeat = { type: 'quarterly' };
     else if (/2 weeks|fortnight|other week/.test(s)) out.repeat = { type: 'fortnightly' };
     else if (/month/.test(s)) out.repeat = { type: 'monthly' };
     else if (/week/.test(s)) out.repeat = { type: 'weekly' };
@@ -904,9 +908,9 @@ function parseTodoistDate(str) {
   const yNow = new Date().getFullYear();
   if ((m = s.match(/(\d{4})-(\d{2})-(\d{2})(?:[t ](\d{2}):(\d{2}))?/))) {
     out.date = `${m[1]}-${m[2]}-${m[3]}`; if (m[4]) out.time = `${m[4]}:${m[5]}`;
-  } else if ((m = s.match(/\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?/)) && monthIdx(m[1]) >= 0) {
+  } else if ((m = [...s.matchAll(/\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?/g)].find(x => monthIdx(x[1]) >= 0))) {
     out.date = futureDate(m[3] ? +m[3] : yNow, monthIdx(m[1]), +m[2], !!m[3]);
-  } else if ((m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})\b\.?(?:,?\s+(\d{4}))?/)) && monthIdx(m[2]) >= 0) {
+  } else if ((m = [...s.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})\b\.?(?:,?\s+(\d{4}))?/g)].find(x => monthIdx(x[2]) >= 0))) {
     out.date = futureDate(m[3] ? +m[3] : yNow, monthIdx(m[2]), +m[1], !!m[3]);
   } else if ((m = s.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/))) {
     let y = +m[3]; if (y < 100) y += 2000; out.date = futureDate(y, +m[2] - 1, +m[1], true);
