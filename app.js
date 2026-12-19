@@ -600,7 +600,10 @@ function renderWelcome() {
   $('#main').innerHTML = `<div class="welcome"><img src="icons/icon-192.png" alt=""><h2>ChloePawist</h2>
     <p>Your shared to-do list.</p>
     <div class="who"><button class="btn" data-act="startNew">Start ChloePawist</button></div>
-    <p class="note" style="margin-top:22px">Joining your partner's list? Open the invite link they sent you instead. Only tap Start once, on the first phone.</p></div>`;
+    <p class="note" style="margin-top:22px">Only tap Start once, on the first phone.</p>
+    <div class="setCard" style="margin-top:18px;text-align:left"><h4>Joining your partner's list?</h4>
+      <p class="note">Open the invite link they sent you, or paste it here.</p>
+      <div class="quick"><input id="joinIn" type="text" placeholder="Paste invite link" autocomplete="off"><button data-act="joinPaste">Join</button></div></div></div>`;
 }
 function renderWho() {
   $('#nav').classList.add('hidden'); $('#fab').classList.add('hidden'); $('#top').classList.add('hidden');
@@ -1088,6 +1091,12 @@ function bind() {
     }
     if (a === 'delStaple') { const st = S.items.get(b.dataset.id); removeItem(st); render(); }
     if (a === 'startNew') startNew();
+    if (a === 'joinPaste') {
+      const m = ($('#joinIn')?.value || '').match(/join=([A-Za-z0-9]{20,})/);
+      if (!m) { toast('That does not look like a ChloePawist invite link'); return; }
+      LS.set('code', m[1]); LS.del('me');
+      location.replace(`${location.pathname}#join=${m[1]}`); location.reload();
+    }
     if (a === 'pickMe') { S.me = b.dataset.who; LS.set('me', S.me); render(); }
   };
   $('#main').onkeydown = e => {
@@ -1108,7 +1117,8 @@ function bind() {
 async function startNew() {
   S.code = uid(24);
   LS.set('code', S.code);
-  await connect();
+  history.replaceState({ base: true }, '', `${location.pathname}#join=${S.code}`);
+  if (!(await connect())) { S.code = null; LS.del('code'); history.replaceState({ base: true }, '', location.pathname); return; }
   saveSettings({ id: 'settings', people: { pav: { name: 'Pav', color: 'sky' }, chloe: { name: 'Chloe', color: 'rose' }, shared: { name: 'Shared', color: 'mint' } }, createdAt: nowIso() });
   DEFAULT_LISTS.forEach(([name, kind, icon], i) => saveList({ id: uid(), name, kind, icon, order: i, archived: false }));
   S.loaded = new Set(COLLS);
@@ -1116,8 +1126,8 @@ async function startNew() {
 }
 async function connect() {
   store = S.demo ? new LocalStore(S.code) : new FireStore(S.code, window.CP_CONFIG.firebase);
-  try { await store.start(onData); }
-  catch (e) { showBanner('Could not connect: ' + e.message); console.error(e); }
+  try { await store.start(onData); return true; }
+  catch (e) { showBanner('Could not connect: ' + e.message + '. Check your signal and try again.'); console.error(e); return false; }
 }
 
 async function init() {
@@ -1125,11 +1135,11 @@ async function init() {
   if (m) {
     if (LS.get('code') && LS.get('code') !== m[1]) LS.del('me');
     LS.set('code', m[1]);
-    history.replaceState(null, '', location.pathname);
   }
   S.code = LS.get('code');
   bind();
-  history.replaceState({ base: true }, '');
+  // Keep the household code in the address, so an iPhone home-screen icon added from Safari still knows the household.
+  history.replaceState({ base: true }, '', S.code ? `${location.pathname}#join=${S.code}` : location.pathname);
   if (S.code) { render(); await connect(); }
   render();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

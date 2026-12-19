@@ -1,7 +1,6 @@
 {
   "name": "ChloePawist",
   "short_name": "ChloePawist",
-  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#FBF8F4",
