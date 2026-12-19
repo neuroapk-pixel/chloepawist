@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.1';
+const APP_VERSION = '1.2';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -124,7 +124,7 @@ const S = {
   code: null, me: LS.get('me'), filter: LS.get('filter') || 'all',
   items: new Map(), lists: new Map(), settings: null,
   loaded: new Set(), view: 'today', listId: null, reorder: false, showDone: {},
-  demo: !window.CP_CONFIG?.firebase, online: navigator.onLine, housekept: '',
+  demo: !window.CP_CONFIG?.firebase, online: navigator.onLine, housekept: '', recipes: new Map(), shopTab: 'list',
 };
 
 function people() {
@@ -203,7 +203,10 @@ let pending = false;
 function onData(c, docs, meta) {
   if (c === 'items') S.items = new Map(docs.map(d => [d.id, d]));
   if (c === 'lists') S.lists = new Map(docs.map(d => [d.id, d]));
-  if (c === 'meta') S.settings = docs.find(d => d.id === 'settings') || S.settings;
+  if (c === 'meta') {
+    S.settings = docs.find(d => d.id === 'settings') || S.settings;
+    S.recipes = new Map(docs.filter(d => d.kind === 'recipe').map(d => [d.id, d]));
+  }
   if (meta) pending = meta.hasPendingWrites;
   S.loaded.add(c);
   if (S.loaded.size === COLLS.length) { housekeep(); render(); }
@@ -248,63 +251,92 @@ function futureDate(y, m, d, hadYear) {
   if (!hadYear && s < todayStr()) s = ymd(new Date(y + 1, m, d));
   return s;
 }
-function parseQuick(text) {
-  let words = text.trim().split(/\s+/);
-  const out = { date: null, repeat: null, priority: 'normal', time: null };
+// Reads dates, repeats, times and priority out of quick-add text.
+// Returns marks (character ranges) so the bar can highlight what it read, like Todoist.
+// opts.noDate / noRepeat / noTime / noPrio keep those words as plain text.
+function parseQuick(text, opts = {}) {
+  const toks = [...String(text).matchAll(/\S+/g)];
+  const words = toks.map(m => m[0]);
+  const out = { date: null, repeat: null, priority: 'normal', time: null, marks: [] };
   const used = new Set();
+  const kindOf = {};
+  const take = (kind, ...idx) => { for (const i of idx) { used.add(i); kindOf[i] = kind; } };
   const t = todayStr();
   const yNow = new Date().getFullYear();
+  const lw = i => (words[i] || '').toLowerCase().replace(/[,.]$/, '');
+  const dayWord = w => DAY_WORDS.find(([re]) => re.test(w));
+  const upcoming = d => addDays(t, (d - parseYmd(t).getDay() + 7) % 7);
   for (let i = 0; i < words.length; i++) {
-    const w = words[i].toLowerCase().replace(/[,.]$/, '');
-    const nx = (words[i + 1] || '').toLowerCase().replace(/[,.]$/, '');
-    if (['today', 'tod', 'tdy'].includes(w)) { out.date = t; used.add(i); continue; }
-    if (['tomorrow', 'tmr', 'tmrw', 'tom'].includes(w)) { out.date = addDays(t, 1); used.add(i); continue; }
-    if (w === 'every' || w === 'each') {
-      const map = { day: 'daily', week: 'weekly', fortnight: 'fortnightly', month: 'monthly', year: 'yearly' };
-      if (map[nx]) { out.repeat = { type: map[nx] }; used.add(i); used.add(i + 1); i++; continue; }
-      if ((nx === '3' || nx === 'three') && /^months?$/.test((words[i + 2] || '').toLowerCase())) { out.repeat = { type: 'quarterly' }; used.add(i); used.add(i + 1); used.add(i + 2); i += 2; continue; }
-      if (nx === 'quarter') { out.repeat = { type: 'quarterly' }; used.add(i); used.add(i + 1); i++; continue; }
-    }
-    if (['daily', 'weekly', 'fortnightly', 'monthly', 'quarterly', 'yearly', 'annually'].includes(w)) {
-      out.repeat = { type: w === 'annually' ? 'yearly' : w }; used.add(i); continue;
-    }
-    if (['!high', '!!', 'p1', '!urgent'].includes(w)) { out.priority = 'high'; used.add(i); continue; }
-    if (['!low', 'p3', 'p4'].includes(w)) { out.priority = 'low'; used.add(i); continue; }
+    const w = lw(i);
+    const nx = lw(i + 1);
     let m;
-    if ((m = w.match(/^(\d{1,2})(?::(\d{2}))?(am|pm)$/))) {
+    if (!opts.noDate && (!out.date || out.dayWordIdx !== undefined)) {
+      const fromDay = out.dayWordIdx !== undefined;
+      const takeDate = (...idx) => {
+        // An exact date beats a weekday word read earlier; that word goes back to being plain text.
+        if (fromDay) { used.delete(out.dayWordIdx); delete kindOf[out.dayWordIdx]; delete out.dayWordIdx; }
+        take('date', ...idx);
+      };
+      if (!fromDay && ['today', 'tod', 'tdy', 'tonight'].includes(w)) { out.date = t; take('date', i); if (w === 'tonight') used.delete(i); continue; }
+      if (!fromDay && ['tomorrow', 'tmr', 'tmrw', 'tom'].includes(w)) { out.date = addDays(t, 1); take('date', i); continue; }
+      if (!fromDay && w === 'this' && dayWord(nx)) { out.date = upcoming(dayWord(nx)[1]); take('date', i, i + 1); i++; continue; }
+      if (!fromDay && w === 'next' && dayWord(nx)) { out.date = addDays(upcoming(dayWord(nx)[1]), 7); take('date', i, i + 1); i++; continue; }
+      if (!fromDay && w === 'next' && nx === 'week') { out.date = addDays(upcoming(1), parseYmd(t).getDay() === 1 ? 7 : 0); take('date', i, i + 1); i++; continue; }
+      if ((m = w.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/))) {
+        let y = m[3] ? +m[3] : yNow; if (y < 100) y += 2000;
+        const s = futureDate(y, +m[2] - 1, +m[1], !!m[3]);
+        if (s) { out.date = s; takeDate(i); continue; }
+      }
+      if ((m = w.match(/^(\d{4})-(\d{2})-(\d{2})$/))) { out.date = w; takeDate(i); continue; }
+      if (/^\d{1,2}(st|nd|rd|th)?$/.test(w) && monthIdx(nx) >= 0) {
+        const yr = /^\d{4}$/.test(lw(i + 2)) ? +lw(i + 2) : null;
+        const s = futureDate(yr || yNow, monthIdx(nx), parseInt(w, 10), !!yr);
+        if (s) { out.date = s; takeDate(i, i + 1); if (yr) take('date', i + 2); i += yr ? 2 : 1; continue; }
+      }
+      if (monthIdx(w) >= 0 && /^\d{1,2}(st|nd|rd|th)?$/.test(nx)) {
+        const yr = /^\d{4}$/.test(lw(i + 2)) ? +lw(i + 2) : null;
+        const s = futureDate(yr || yNow, monthIdx(w), parseInt(nx, 10), !!yr);
+        if (s) { out.date = s; takeDate(i, i + 1); if (yr) take('date', i + 2); i += yr ? 2 : 1; continue; }
+      }
+      const dw = dayWord(w);
+      if (dw && !fromDay) { out.date = upcoming(dw[1]); out.dayWordIdx = i; take('date', i); continue; }
+    }
+    if (!opts.noRepeat && !out.repeat) {
+      if (w === 'every' || w === 'each') {
+        const map = { day: 'daily', week: 'weekly', fortnight: 'fortnightly', month: 'monthly', year: 'yearly', quarter: 'quarterly' };
+        if (map[nx]) { out.repeat = { type: map[nx] }; take('repeat', i, i + 1); i++; continue; }
+        if ((nx === '3' || nx === 'three') && /^months?$/.test(lw(i + 2))) { out.repeat = { type: 'quarterly' }; take('repeat', i, i + 1, i + 2); i += 2; continue; }
+        if (dayWord(nx)) {
+          const d = dayWord(nx)[1];
+          out.repeat = { type: 'weekdays', days: [d] }; take('repeat', i, i + 1); i++;
+          if (!out.date && !opts.noDate) out.date = upcoming(d);
+          continue;
+        }
+      }
+      if (['daily', 'weekly', 'fortnightly', 'monthly', 'quarterly', 'yearly', 'annually'].includes(w)) {
+        out.repeat = { type: w === 'annually' ? 'yearly' : w }; take('repeat', i); continue;
+      }
+    }
+    if (!opts.noPrio && out.priority === 'normal') {
+      if (['!high', '!!', 'p1', '!urgent'].includes(w)) { out.priority = 'high'; take('prio', i); continue; }
+      if (['!low', 'p3', 'p4'].includes(w)) { out.priority = 'low'; take('prio', i); continue; }
+    }
+    if (!opts.noTime && !out.time && (m = w.match(/^(\d{1,2})(?::(\d{2}))?(am|pm)$/))) {
       let h = +m[1] % 12; if (m[3] === 'pm') h += 12;
-      out.time = `${pad2(h)}:${m[2] || '00'}`; used.add(i); continue;
-    }
-    if ((m = w.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/))) {
-      let y = m[3] ? +m[3] : yNow; if (y < 100) y += 2000;
-      const s = futureDate(y, +m[2] - 1, +m[1], !!m[3]);
-      if (s) { out.date = s; used.add(i); continue; }
-    }
-    if ((m = w.match(/^(\d{4})-(\d{2})-(\d{2})$/))) { out.date = w; used.add(i); continue; }
-    if (/^\d{1,2}(st|nd|rd|th)?$/.test(w) && monthIdx(nx) >= 0) {
-      const yr = /^\d{4}$/.test(words[i + 2] || '') ? +words[i + 2] : null;
-      const s = futureDate(yr || yNow, monthIdx(nx), parseInt(w, 10), !!yr);
-      if (s) { out.date = s; used.add(i); used.add(i + 1); if (yr) used.add(i + 2); i += yr ? 2 : 1; continue; }
-    }
-    if (monthIdx(w) >= 0 && /^\d{1,2}(st|nd|rd|th)?$/.test(nx)) {
-      const yr = /^\d{4}$/.test(words[i + 2] || '') ? +words[i + 2] : null;
-      const s = futureDate(yr || yNow, monthIdx(w), parseInt(nx, 10), !!yr);
-      if (s) { out.date = s; used.add(i); used.add(i + 1); if (yr) used.add(i + 2); i += yr ? 2 : 1; continue; }
-    }
-    const dw = DAY_WORDS.find(([re]) => re.test(w));
-    if (dw && !out.date) {
-      const cur = parseYmd(t).getDay();
-      out.date = addDays(t, (dw[1] - cur + 7) % 7);
-      out.dayWordIdx = i;
-      used.add(i); continue;
+      out.time = `${pad2(h)}:${m[2] || '00'}`; take('time', i); continue;
     }
   }
-  let title = words.filter((_, i) => !used.has(i)).join(' ').trim();
-  // A weekday word on its own with something else ("Tuez cover") reads better kept in the title.
-  if (out.dayWordIdx !== undefined && title && /cover/i.test(title)) {
-    title = words.filter((_, i) => !used.has(i) || i === out.dayWordIdx).join(' ').trim();
+  const keep = new Set();
+  // "tonight" stays in the title. A weekday word with "cover" ("Tuez cover") also stays.
+  words.forEach((w, i) => { if (/^tonight[,.]?$/i.test(w)) { keep.add(i); kindOf[i] = 'date'; } });
+  if (out.dayWordIdx !== undefined && words.some((w, i) => !used.has(i) && /cover/i.test(w))) keep.add(out.dayWordIdx);
+  let title = words.filter((_, i) => !used.has(i) || keep.has(i)).join(' ').trim();
+  out.title = title || String(text).trim();
+  for (const i of Object.keys(kindOf).map(Number)) {
+    if (!used.has(i) && !keep.has(i)) continue;
+    out.marks.push({ s: toks[i].index, e: toks[i].index + words[i].length, kind: kindOf[i] });
   }
-  out.title = title || text.trim();
+  out.marks.sort((a, b) => a.s - b.s);
   delete out.dayWordIdx;
   return out;
 }
@@ -333,7 +365,7 @@ function newItem(fields) {
 }
 function isRepeating(it) {
   const l = byName(it.listId);
-  return (it.repeat && it.repeat.type && it.repeat.type !== 'none') || l?.kind === 'feast';
+  return (it.repeat && it.repeat.type && it.repeat.type !== 'none') || l?.kind === 'feast' || l?.kind === 'birthday';
 }
 function tick(it) {
   if (it.staple) return;
@@ -344,9 +376,10 @@ function tick(it) {
       repeat: null, checklist: (it.checklist || []).map(c => ({ ...c })) };
     let next;
     if (l?.kind === 'feast') next = { ...it, lastDate: it.date, date: null, dateNeeded: true };
-    else next = { ...it, date: nextDate(it.repeat, it.date || todayStr()), checklist: (it.checklist || []).map(c => ({ ...c, done: false })) };
+    else if (l?.kind === 'birthday' && !it.date) next = { ...it };
+    else next = { ...it, date: nextDate(it.repeat?.type ? it.repeat : { type: 'yearly' }, it.date || todayStr()), checklist: (it.checklist || []).map(c => ({ ...c, done: false })) };
     saveItem(log); saveItem(next);
-    const msg = l?.kind === 'feast' ? 'Done. It stays for next year' : `Done. Next: ${fmtDate(next.date)}`;
+    const msg = l?.kind === 'feast' ? 'Done. It stays for next year' : next.date ? `Done. Next: ${fmtDate(next.date)}` : 'Done. It stays on the list';
     toast(msg, () => { deleteItem(log.id); saveItem(before); });
   } else {
     saveItem({ ...it, done: true, doneAt: nowIso(), doneBy: S.me });
@@ -378,6 +411,14 @@ function removeItem(it) {
 }
 
 // ---------- rendering pieces ----------
+// Due date colours, as in Todoist: green today, purple in the next 7 days, red overdue, grey later.
+function dueCls(date) {
+  const n = diffDays(date, todayStr());
+  if (n < 0) return 'late d-late';
+  if (n === 0) return 'd-today';
+  if (n <= 6) return 'd-week';
+  return 'd-later';
+}
 function itemRow(it, opts = {}) {
   const l = byName(it.listId);
   const meta = [];
@@ -386,12 +427,13 @@ function itemRow(it, opts = {}) {
     const who = it.doneBy === 'auto' ? '' : ` by ${esc(ownerName(it.doneBy))}`;
     meta.push(`<span>Done ${esc(fmtDate((it.doneAt || '').slice(0, 10), false))}${who}</span>`);
     if (it.date && l?.kind === 'cover') meta.push(`<span>${esc(fmtDate(it.date))}</span>`);
+    const orig = it.logOf && S.items.get(it.logOf);
+    if (orig && !orig.done && orig.date) meta.push(`<span>↻ Next: ${esc(fmtDate(orig.date))}</span>`);
   } else if (it.date) {
-    const late = it.date < t;
     let label = esc(fmtDate(it.date));
     if (it.time) label += ' ' + esc(fmtTime(it.time));
     if (opts.rel || ['birthday', 'feast'].includes(l?.kind)) label += ` · ${esc(relDays(it.date))}`;
-    meta.push(`<span class="${late ? 'late' : ''}">${label}</span>`);
+    meta.push(`<span class="${dueCls(it.date)}">${label}</span>`);
   } else if (it.dateNeeded) {
     meta.push(`<span class="need">Date needed${it.lastDate ? ' for ' + (parseYmd(it.lastDate).getFullYear() + 1) : ''}</span>`);
   }
@@ -420,7 +462,8 @@ function sortByDate(a, b) {
   return (a.date || '9999').localeCompare(b.date || '9999') || (a.time || '').localeCompare(b.time || '') || prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0);
 }
 const prioRank = it => ({ high: 0, normal: 1, low: 2 }[it.priority || 'normal']);
-function quickBar(placeholder, id = 'quickIn') {
+function quickBar(placeholder, id = 'quickIn', preview = true) {
+  if (preview) return `<div class="quick"><div class="qin"><div class="qhl" id="${id}_hl" aria-hidden="true"></div><input id="${id}" data-qp="1" type="text" placeholder="${esc(placeholder)}" enterkeyhint="done" autocomplete="off"></div><button data-act="quickAdd" data-for="${id}">Add</button></div><div class="qchips" id="${id}_chips"></div>`;
   return `<div class="quick"><input id="${id}" type="text" placeholder="${esc(placeholder)}" enterkeyhint="done" autocomplete="off"><button data-act="quickAdd" data-for="${id}">Add</button></div>`;
 }
 
@@ -440,7 +483,7 @@ function viewToday() {
     groups.get(k).push(it);
   }
   let h = quickBar('Add for today, e.g. "Bins tonight" or "Sat cover"');
-  h += `<div class="hint">Add a day or date to plan ahead: "fri", "5 jan", "12/3", "every week".</div>`;
+  h += `<div class="hint">Add a day or date to plan ahead: "fri", "5 jan", "12/3", "every week". It goes to ${esc(byName(defaultListId())?.name || 'Household')} unless you pick another list.</div>`;
   if (!items.length) h += `<div class="empty">Nothing due today or in the next 3 days.</div>`;
   for (const [k, arr] of groups) h += sec(k, '', k === 'Overdue' ? 'overdue' : '') + card(arr.map(i => itemRow(i, { showList: true })));
   const need = activeItems().filter(i => i.dateNeeded);
@@ -529,14 +572,19 @@ function viewList(id) {
   if (undated.length || !dated.length) h += sec(dated.length ? 'No date' : 'To do') + card(undated.map(i => itemRow(i)), 'Nothing here yet.');
   return h + doneSection(all, id);
 }
+function shopTabs() {
+  const t = S.shopTab === 'recipes' ? 'recipes' : 'list';
+  return `<div class="tabs2"><button data-act="shopTab" data-tab="list" class="${t === 'list' ? 'on' : ''}">Shopping list</button><button data-act="shopTab" data-tab="recipes" class="${t === 'recipes' ? 'on' : ''}">Recipes (${S.recipes.size})</button></div>`;
+}
 function viewShop() {
+  if (S.shopTab === 'recipes') return shopTabs() + viewRecipes();
   const l = shopList();
-  if (!l) return `<div class="empty">No shopping list. Make one under Lists with the type Shopping.</div>`;
+  if (!l) return shopTabs() + `<div class="empty">No shopping list. Make one under Lists with the type Shopping.</div>`;
   const all = allItems().filter(i => i.listId === l.id);
   const now = all.filter(i => !i.done && !i.staple).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const staples = all.filter(i => i.staple).sort((a, b) => a.title.localeCompare(b.title));
   const onList = new Set(now.map(i => i.title.trim().toLowerCase()));
-  let h = quickBar('Add to this week\'s shop', 'shopIn');
+  let h = shopTabs() + quickBar('Add to this week\'s shop', 'shopIn');
   h += sec(`This week's shop (${now.length})`) + card(now.map(i => itemRow(i)), 'Nothing on the list. Tap a regular item below to add it.');
   h += sec('Regular items', `<button class="secBtn" data-act="toggleStapleEdit">${S.stapleEdit ? 'Finish' : 'Edit'}</button>`);
   h += `<div class="card"><div class="staples">${staples.map(s => `<button class="staple ${onList.has(s.title.trim().toLowerCase()) ? 'onlist' : ''}" data-act="${S.stapleEdit ? 'delStaple' : 'addStaple'}" data-id="${esc(s.id)}">${esc(s.title)}${S.stapleEdit ? '<span class="x">×</span>' : ''}</button>`).join('') || '<span class="note">Add the things you buy often. They never get ticked off.</span>'}</div></div>`;
@@ -545,6 +593,146 @@ function viewShop() {
   h += doneSection(all.filter(i => !i.staple), 'shop');
   return h;
 }
+// ---------- recipes ----------
+const sortedRecipes = () => [...S.recipes.values()].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+function cookedLabel(d) {
+  if (!d) return 'not cooked yet';
+  const n = diffDays(todayStr(), d);
+  if (n <= 0) return 'cooked today';
+  if (n === 1) return 'cooked yesterday';
+  if (n < 14) return `cooked ${n} days ago`;
+  if (n < 70) return `cooked ${Math.round(n / 7)} weeks ago`;
+  return `cooked ${fmtDate(d, false)}`;
+}
+function viewRecipes() {
+  const rs = sortedRecipes();
+  let h = quickBar('New recipe, e.g. Chicken curry', 'recipeIn', false);
+  h += sec(`Recipes (${rs.length})`) + card(rs.map(r => {
+    const n = (r.ingredients || []).length;
+    return `<button class="listRow recipeRow" data-act="openRecipe" data-id="${esc(r.id)}"><span class="li">🍲</span><span class="ln">${esc(r.name || 'Untitled')}<small>${n} ingredient${n === 1 ? '' : 's'} · ${esc(cookedLabel(r.lastCooked))}</small></span><span class="lc">›</span></button>`;
+  }), 'No recipes yet. Type a name above to start one.');
+  h += `<div class="hint">Open a recipe to add its website, ingredients for a week's batch and notes. Add to shop puts the ingredients on this week's shop.</div>`;
+  return h;
+}
+function newRecipe(name) {
+  return { id: 'r_' + uid(), kind: 'recipe', name, links: [], ingredients: [], notes: '', lastCooked: null, createdBy: S.me, createdAt: nowIso() };
+}
+const saveRecipe = r => { r.updatedAt = nowIso(); S.recipes.set(r.id, r); return store.put('meta', r); };
+const deleteRecipe = id => { S.recipes.delete(id); return store.del('meta', id); };
+function cleanLink(t) {
+  t = String(t || '').trim();
+  const m = t.match(/https?:\/\/[^\s<>"']+/i);
+  if (m) return m[0];
+  const w = t.match(/^www\.[^\s<>"']+/i);
+  return w ? 'https://' + w[0] : '';
+}
+function linkLabel(u) { try { const x = new URL(u); return x.hostname.replace(/^www\./, '') + (x.pathname.length > 1 ? x.pathname.replace(/\/$/, '').slice(0, 40) : ''); } catch { return u; } }
+const ingLine = g => g.qty ? `${g.name} (${g.qty})` : g.name;
+function openRecipe(r, isNew = false) {
+  const d = JSON.parse(JSON.stringify(r));
+  d.links = d.links || []; d.ingredients = d.ingredients || [];
+  const grab = () => {
+    const sh = $('#sheet'); if (!sh.querySelector('#rcName')) return;
+    d.name = sh.querySelector('#rcName').value.trim();
+    d.notes = sh.querySelector('#rcNotes').value;
+    d.lastCooked = sh.querySelector('#rcCooked').value || null;
+    sh.querySelectorAll('[data-ing]').forEach(row => {
+      const g = d.ingredients.find(x => x.id === row.dataset.ing); if (!g) return;
+      g.name = row.querySelector('.ingN').value.trim(); g.qty = row.querySelector('.ingQ').value.trim();
+    });
+  };
+  const draw = focus => {
+    $('#sheet').innerHTML = `<div class="sheetHead"><h3>${isNew ? 'New recipe' : 'Recipe'}</h3><button class="iconBtn" data-x="close">✕</button></div>
+      <div class="field"><label>Name</label><input type="text" id="rcName" value="${esc(d.name)}" placeholder="Recipe name"></div>
+      <div class="field"><label>Websites</label>
+        ${d.links.map((u, i) => `<div class="linkRow"><a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(linkLabel(u))}</a><button type="button" class="iconBtn" data-x="delLink" data-i="${i}" aria-label="Remove link">×</button></div>`).join('')}
+        <div class="addRow"><input type="url" id="rcLink" placeholder="Paste a recipe link" inputmode="url"><button type="button" class="btn light sm" data-x="addLink">Add</button></div></div>
+      <div class="field"><label>Ingredients for a week's batch</label>
+        ${d.ingredients.map(g => `<div class="ingRow" data-ing="${esc(g.id)}"><input class="ingN" value="${esc(g.name)}" placeholder="Ingredient"><input class="ingQ" value="${esc(g.qty)}" placeholder="Amount"><button type="button" class="iconBtn" data-x="delIng" data-id="${esc(g.id)}" aria-label="Remove">×</button></div>`).join('')}
+        <div class="ingRow add"><input class="ingN" id="rcIngN" placeholder="Add ingredient, e.g. Chicken thighs"><input class="ingQ" id="rcIngQ" placeholder="e.g. 1.5 kg"><button type="button" class="iconBtn" data-x="addIng" aria-label="Add">+</button></div></div>
+      <div class="field"><label>Notes</label><textarea id="rcNotes" rows="3" placeholder="Method, changes you make, serves how many">${esc(d.notes)}</textarea></div>
+      <div class="field"><label>Last cooked</label><div class="addRow"><input type="date" id="rcCooked" value="${esc(d.lastCooked || '')}"><button type="button" class="btn light sm" data-x="cookedToday">Today</button></div></div>
+      <div class="btns"><button class="btn" data-x="save">Save</button><button class="btn light" data-x="toShop">Add to shop</button></div>
+      ${isNew ? '' : '<div class="btns"><button class="btn danger" data-x="delete">Delete recipe</button></div>'}`;
+    if (focus) { const f = $('#sheet').querySelector(focus); f && f.focus(); }
+  };
+  const addIng = () => {
+    const n = $('#rcIngN').value.trim(); if (!n) return false;
+    d.ingredients.push({ id: uid(8), name: n, qty: $('#rcIngQ').value.trim() });
+    return true;
+  };
+  const addLink = () => {
+    const raw = $('#rcLink').value; if (!raw.trim()) return false;
+    const u = cleanLink(raw);
+    if (!u) { toast('That does not look like a web link'); return false; }
+    if (!d.links.includes(u)) d.links.push(u);
+    return true;
+  };
+  const commit = () => { grab(); addIng(); if (!d.name) { toast('Give the recipe a name'); return false; } if ($('#rcLink').value.trim() && !addLink()) return false; saveRecipe(d); return true; };
+  openSheet('', () => draw(isNew ? '#rcIngN' : null));
+  const sheet = $('#sheet');
+  sheet.onkeydown = e => {
+    if (e.key !== 'Enter') return;
+    if (e.target.id === 'rcIngN' || e.target.id === 'rcIngQ') { e.preventDefault(); grab(); if (addIng()) draw('#rcIngN'); }
+    if (e.target.id === 'rcLink') { e.preventDefault(); grab(); if (addLink()) draw('#rcLink'); }
+  };
+  sheet.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const x = b.dataset.x; if (!x) return;
+    if (x === 'close') { closeSheet(); return; }
+    grab();
+    if (x === 'addIng') { if (addIng()) draw('#rcIngN'); }
+    if (x === 'delIng') { d.ingredients = d.ingredients.filter(g => g.id !== b.dataset.id); draw(); }
+    if (x === 'addLink') { if (addLink()) draw('#rcLink'); }
+    if (x === 'delLink') { d.links.splice(+b.dataset.i, 1); draw(); }
+    if (x === 'cookedToday') { d.lastCooked = todayStr(); draw(); }
+    if (x === 'save') { if (commit()) { closeSheet(); isNew && (S.view = 'shop', S.shopTab = 'recipes'); render(); toast('Recipe saved'); } }
+    if (x === 'toShop') { if (commit()) openAddToShop(d); }
+    if (x === 'delete') {
+      if (!confirm(`Delete the recipe "${d.name || r.name}"?`)) return;
+      const keep = S.recipes.get(r.id);
+      deleteRecipe(r.id); closeSheet(); render();
+      toast('Recipe deleted', keep ? () => { saveRecipe(keep); render(); } : null);
+    }
+  };
+}
+function openAddToShop(r) {
+  const l = shopList();
+  if (!l) { toast('Make a list with the type Shopping first'); return; }
+  const ings = (r.ingredients || []).filter(g => g.name);
+  if (!ings.length) { toast('Add some ingredients to this recipe first'); return; }
+  const onList = activeItems().filter(i => i.listId === l.id && !i.staple).map(i => i.title.trim().toLowerCase());
+  const have = g => onList.some(t => t === g.name.toLowerCase() || t.startsWith(g.name.toLowerCase() + ' ('));
+  const pick = new Map(ings.map(g => [g.id, !have(g)]));
+  const draw = () => {
+    const n = [...pick.values()].filter(Boolean).length;
+    $('#sheet').innerHTML = `<div class="sheetHead"><h3>Add to shop</h3><button class="iconBtn" data-x="close">✕</button></div>
+      <p class="note">${esc(r.name)}. Untick anything you already have.</p>
+      <div class="card">${ings.map(g => `<label class="pickRow"><input type="checkbox" data-g="${esc(g.id)}" ${pick.get(g.id) ? 'checked' : ''}><span>${esc(g.name)}${g.qty ? ` <small>${esc(g.qty)}</small>` : ''}${have(g) ? ' <small class="onlistTag">already on the shop</small>' : ''}</span></label>`).join('')}</div>
+      <div class="btns"><button class="btn light sm" data-x="all">Tick all</button><button class="btn light sm" data-x="none">Untick all</button></div>
+      <div class="btns"><button class="btn" data-x="add" ${n ? '' : 'disabled'}>${n ? `Add ${n} to shop` : 'Nothing ticked'}</button></div>
+      <div class="btns"><button class="btn light" data-x="back">Back to recipe</button></div>`;
+  };
+  openSheet('', draw);
+  const sheet = $('#sheet');
+  sheet.onchange = e => { const c = e.target.closest('[data-g]'); if (c) { pick.set(c.dataset.g, c.checked); draw(); } };
+  sheet.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const x = b.dataset.x;
+    if (x === 'close') closeSheet();
+    if (x === 'back') openRecipe(S.recipes.get(r.id) || r);
+    if (x === 'all' || x === 'none') { ings.forEach(g => pick.set(g.id, x === 'all')); draw(); }
+    if (x === 'add') {
+      const chosen = ings.filter(g => pick.get(g.id));
+      if (!chosen.length) return;
+      const added = chosen.map((g, k) => newItem({ listId: l.id, title: ingLine(g), notes: `For ${r.name}`, order: Date.now() + k }));
+      added.forEach(saveItem);
+      closeSheet(); S.view = 'shop'; S.shopTab = 'list'; render();
+      toast(`Added ${added.length} to the shop`, () => { added.forEach(i => deleteItem(i.id)); render(); });
+    }
+  };
+}
+
 function viewDone() {
   const done = allItems().filter(i => i.done && matchesFilter(i)).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
   if (!done.length) return '<div class="empty">Ticked items will show here, with who ticked them.</div>';
@@ -596,6 +784,7 @@ function render() {
   if (keepFocus && document.getElementById(keepFocus)) {
     const el = document.getElementById(keepFocus); el.value = keepVal; el.focus();
   }
+  document.querySelectorAll('#main input[data-qp]').forEach(updatePreview);
   window.scrollTo(0, y);
 }
 function renderWelcome() {
@@ -868,6 +1057,14 @@ async function exportExcel() {
     ws['!cols'] = [{ wch: 34 }, { wch: 12 }, { wch: 10 }, { wch: 8 }, { wch: 16 }, { wch: 9 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 30 }, { wch: 40 }];
     X.utils.book_append_sheet(wb, ws, name);
   }
+  if (S.recipes.size) {
+    const ws = X.utils.json_to_sheet(sortedRecipes().map(r => ({
+      Recipe: r.name, Ingredients: (r.ingredients || []).map(ingLine).join('; '), Websites: (r.links || []).join(' '),
+      'Last cooked': fmtDDMMYY(r.lastCooked), Notes: r.notes || '',
+    })));
+    ws['!cols'] = [{ wch: 28 }, { wch: 60 }, { wch: 40 }, { wch: 12 }, { wch: 40 }];
+    X.utils.book_append_sheet(wb, ws, used.has('Recipes') ? 'Recipes 2' : 'Recipes');
+  }
   const d = new Date();
   X.writeFile(wb, `ChloePawist backup ${pad2(d.getDate())}-${pad2(d.getMonth() + 1)}-${String(d.getFullYear()).slice(2)}.xlsx`);
   toast('Backup saved to your downloads');
@@ -1001,6 +1198,49 @@ function openImport() {
 }
 
 // ---------- events ----------
+// ---------- quick-add preview ----------
+const QA = {}; // per input: { noDate, noRepeat, noTime, noPrio, list }
+function defaultListId() {
+  const ls = sortedLists().filter(l => l.kind !== 'shopping');
+  return (ls.find(l => l.name.trim().toLowerCase() === 'household') || ls.find(l => l.kind === 'general') || ls[0])?.id;
+}
+// Where a quick add goes: the open list; else the list picked on its chip; else a cover list if the text says cover; else Household.
+function quickTarget(inputId, text) {
+  if (S.view === 'list' && byName(S.listId)) return S.listId;
+  const pick = QA[inputId]?.list;
+  if (pick && byName(pick)) return pick;
+  if (/\bcovers?\b/i.test(text)) { const c = sortedLists().find(l => l.kind === 'cover'); if (c) return c.id; }
+  return defaultListId();
+}
+function updatePreview(inp) {
+  const id = inp.id; const text = inp.value;
+  const hl = document.getElementById(id + '_hl'); const chips = document.getElementById(id + '_chips');
+  if (!hl || !chips) return;
+  if (!text.trim()) { delete QA[id]; hl.innerHTML = ''; chips.innerHTML = ''; return; }
+  const q = QA[id] || (QA[id] = {});
+  const p = parseQuick(text, q);
+  let h = ''; let pos = 0;
+  const marks = [];
+  for (const m of [...p.marks].sort((a, b) => a.s - b.s)) {
+    const last = marks[marks.length - 1];
+    if (last && last.kind === m.kind && !text.slice(last.e, m.s).trim()) last.e = m.e; else marks.push({ ...m });
+  }
+  for (const m of marks) { h += esc(text.slice(pos, m.s)) + `<mark class="mk-${m.kind}">${esc(text.slice(m.s, m.e))}</mark>`; pos = m.e; }
+  hl.innerHTML = h + esc(text.slice(pos)) + ' ';
+  hl.scrollLeft = inp.scrollLeft;
+  const listId = quickTarget(id, text); const l = byName(listId);
+  const c = [];
+  const x = k => `<button class="qx" data-qx="${k}" data-for="${esc(id)}" aria-label="Remove">✕</button>`;
+  if (S.view === 'list') c.push(`<span class="qchip">${esc(l?.icon || '')} ${esc(l?.name || '')}</span>`);
+  else c.push(`<label class="qchip qsel">${esc(l?.icon || '')} <select data-qlist="${esc(id)}">${sortedLists().filter(z => z.kind !== 'shopping').map(z => `<option value="${esc(z.id)}" ${z.id === listId ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select></label>`);
+  const noDates = l?.kind === 'longterm';
+  if (p.date) c.push(`<span class="qchip ${noDates ? 'off' : dueCls(p.date)}">📅 ${esc(fmtDate(p.date))}${noDates ? ' (no dates here)' : ''}${x('date')}</span>`);
+  else if (S.view === 'today' && !noDates) c.push(`<span class="qchip faint">📅 Today</span>`);
+  if (p.repeat && !noDates) c.push(`<span class="qchip">↻ ${esc(p.repeat.type === 'weekdays' ? 'Every ' + daysLabel(p.repeat.days) : REPEATS[p.repeat.type])}${x('repeat')}</span>`);
+  if (p.time && l?.kind !== 'cover') c.push(`<span class="qchip">🕑 ${esc(fmtTime(p.time))}${x('time')}</span>`);
+  if (p.priority !== 'normal') c.push(`<span class="qchip">⚑ ${p.priority === 'high' ? 'High' : 'Low'}${x('prio')}</span>`);
+  chips.innerHTML = c.join('');
+}
 function quickAdd(inputId) {
   const inp = document.getElementById(inputId);
   const text = inp?.value.trim();
@@ -1016,10 +1256,9 @@ function quickAdd(inputId) {
     saveItem(newItem({ listId: sl.id, title: text }));
     inp.value = ''; render(); return;
   }
-  const p = parseQuick(text);
-  let listId;
-  if (S.view === 'list') listId = S.listId;
-  else listId = LS.get('lastList') && byName(LS.get('lastList')) ? LS.get('lastList') : (sortedLists().find(l => l.name === 'Household') || sortedLists()[0])?.id;
+  if (inputId === 'recipeIn') { inp.value = ''; openRecipe(newRecipe(text), true); return; }
+  const p = parseQuick(text, QA[inputId] || {});
+  const listId = quickTarget(inputId, text);
   if (!listId) { toast('Make a list first'); return; }
   const l = byName(listId);
   if (S.view === 'today' && !p.date && l.kind !== 'longterm') p.date = todayStr();
@@ -1028,7 +1267,7 @@ function quickAdd(inputId) {
   if (l.kind === 'birthday' || l.kind === 'feast') it.repeat = { type: 'yearly' };
   if (l.kind === 'cover') it.time = null;
   saveItem(it);
-  inp.value = '';
+  inp.value = ''; delete QA[inputId];
   toast(`Added to ${l.name}${it.date ? ' for ' + fmtDate(it.date) : ''}`);
   render();
   document.getElementById(inputId)?.focus();
@@ -1065,7 +1304,7 @@ function bind() {
   $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) { if (S.view === 'list') history.replaceState(null, ''); navTo(b.dataset.view); } };
   $('#chips').onclick = e => { const b = e.target.closest('[data-filter]'); if (b) { S.filter = b.dataset.filter; LS.set('filter', S.filter); render(); } };
   $('#fab').onclick = () => {
-    let listId = S.view === 'list' ? S.listId : (LS.get('lastList') && byName(LS.get('lastList')) ? LS.get('lastList') : sortedLists()[0]?.id);
+    let listId = S.view === 'list' ? S.listId : defaultListId();
     if (S.view === 'shop') listId = shopList()?.id;
     if (!listId) { openListEditor(null); return; }
     const kind = byName(listId)?.kind;
@@ -1095,6 +1334,8 @@ function bind() {
     }
     if (a === 'delStaple') { const st = S.items.get(b.dataset.id); removeItem(st); render(); }
     if (a === 'startNew') startNew();
+    if (a === 'shopTab') { S.shopTab = b.dataset.tab; render(); }
+    if (a === 'openRecipe') { const r = S.recipes.get(b.dataset.id); if (r) openRecipe(r); }
     if (a === 'joinPaste') {
       const m = ($('#joinIn')?.value || '').match(/join=([A-Za-z0-9]{20,})/);
       if (!m) { toast('That does not look like a ChloePawist invite link'); return; }
@@ -1106,7 +1347,18 @@ function bind() {
   $('#main').onkeydown = e => {
     if (e.key === 'Enter' && e.target.matches('.quick input')) { e.preventDefault(); quickAdd(e.target.id); }
   };
-  $('#main').onchange = e => { if (e.target.id === 'edList') LS.set('lastList', e.target.value); };
+  $('#main').onchange = e => {
+    if (e.target.dataset.qlist) { const id = e.target.dataset.qlist; (QA[id] || (QA[id] = {})).list = e.target.value; const inp = document.getElementById(id); if (inp) { updatePreview(inp); inp.focus(); } }
+  };
+  $('#main').addEventListener('input', e => { if (e.target.dataset?.qp) updatePreview(e.target); });
+  $('#main').addEventListener('scroll', e => { if (e.target.dataset?.qp) { const hl = document.getElementById(e.target.id + '_hl'); if (hl) hl.scrollLeft = e.target.scrollLeft; } }, true);
+  $('#main').addEventListener('click', e => {
+    const b = e.target.closest('[data-qx]'); if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    const id = b.dataset.for; const k = b.dataset.qx; const q = QA[id] || (QA[id] = {});
+    q['no' + k[0].toUpperCase() + k.slice(1)] = true;
+    const inp = document.getElementById(id); if (inp) { updatePreview(inp); inp.focus(); }
+  }, true);
   window.addEventListener('popstate', () => {
     if (ignorePop) { ignorePop = false; return; }
     if (!$('#sheetWrap').classList.contains('hidden')) { closeSheet(true); return; }
@@ -1148,5 +1400,5 @@ async function init() {
   render();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.__cp = { S, parseQuick, parseTodoistDate, todoistRows, nextDate, nextYearly };
+window.__cp = { S, parseQuick, parseTodoistDate, todoistRows, nextDate, nextYearly, quickTarget, defaultListId, dueCls, tick, QA };
 init();
