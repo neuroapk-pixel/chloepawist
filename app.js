@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -483,7 +483,7 @@ function viewToday() {
     groups.get(k).push(it);
   }
   let h = quickBar('Add for today, e.g. "Bins tonight" or "Sat cover"');
-  h += `<div class="hint">Add a day or date to plan ahead: "fri", "5 jan", "12/3", "every week". It goes to ${esc(byName(defaultListId())?.name || 'Household')} unless you pick another list.</div>`;
+  h += `<div class="hint">Add a day or date to plan ahead: "fri", "5 jan", "12/3", "every week". ${defaultListId() ? `It goes to ${esc(byName(defaultListId()).name)} unless you pick another list.` : 'It goes in no list and shows by its date, unless you pick a list.'}</div>`;
   if (!items.length) h += `<div class="empty">Nothing due today or in the next 3 days.</div>`;
   for (const [k, arr] of groups) h += sec(k, '', k === 'Overdue' ? 'overdue' : '') + card(arr.map(i => itemRow(i, { showList: true })));
   const need = activeItems().filter(i => i.dateNeeded);
@@ -514,6 +514,8 @@ function viewLists() {
     const n = activeItems().filter(i => i.listId === l.id && !i.staple).length;
     return `<button class="listRow" data-act="goList" data-id="${esc(l.id)}"><span class="li">${esc(l.icon || '📋')}</span><span class="ln">${esc(l.name)}</span><span class="lc">${n}</span></button>`;
   });
+  const loose = activeItems().filter(i => !byName(i.listId) && !i.staple).length;
+  if (loose) rows.push(`<button class="listRow" data-act="goList" data-id="__none"><span class="li">📥</span><span class="ln">No list</span><span class="lc">${loose}</span></button>`);
   let h = sec('Your lists', `<button class="secBtn" data-act="newList">+ New list</button>`) + card(rows, 'No lists yet.');
   const arch = sortedLists(true).filter(l => l.archived);
   if (arch.length) h += sec('Archived') + card(arch.map(l => `<button class="listRow" data-act="goList" data-id="${esc(l.id)}"><span class="li">${esc(l.icon || '📋')}</span><span class="ln">${esc(l.name)}</span><span class="lc">archived</span></button>`));
@@ -527,7 +529,18 @@ function doneSection(listItems, key) {
   if (open) h += card(done.slice(0, 100).map(i => itemRow(i)));
   return h;
 }
+function viewLoose() {
+  const all = allItems().filter(i => !byName(i.listId) && !i.staple);
+  const act = all.filter(i => !i.done && matchesFilter(i)).sort(sortByDate);
+  let h = `<div class="sheetHead" style="margin-top:8px"><h3>📥 No list</h3></div>`;
+  h += quickBar('Add with no list');
+  h += `<div class="hint">Items not in any list. Dated ones also show in Upcoming. Open one to move it to a list.</div>`;
+  h += card(act.map(i => itemRow(i)), 'Nothing here.');
+  h += doneSection(all, '__none');
+  return h;
+}
 function viewList(id) {
+  if (id === '__none') return viewLoose();
   const l = byName(id);
   if (!l) { S.view = 'lists'; return viewLists(); }
   if (l.kind === 'shopping') return viewShop();
@@ -837,7 +850,7 @@ function openEditor(it, isNew = false) {
     const rep = draft.repeat?.type || 'none';
     const html = `<div class="sheetHead"><h3>${isNew ? 'New item' : 'Edit item'}</h3><button class="iconBtn" data-x="close">✕</button></div>
     <div class="field"><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}"></div>
-    <div class="field"><label>List</label><select id="edList">${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>
+    <div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>
     ${draft.staple ? '' : `<div class="field"><label>Belongs to</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
     ${k === 'shopping' ? `<div class="field"><label><input type="checkbox" id="edStaple" ${draft.staple ? 'checked' : ''}> Regular item (never ticked off)</label></div>` : ''}
     ${draft.staple || k === 'longterm' ? '' : `<div class="field"><label>${k === 'feast' ? "This year's date" : 'Date'}</label><div class="row2"><input type="date" id="edDate" value="${esc(draft.date || '')}">${k === 'cover' || k === 'birthday' || k === 'feast' ? '' : `<input type="time" id="edTime" value="${esc(draft.time || '')}">`}</div>
@@ -859,7 +872,7 @@ function openEditor(it, isNew = false) {
   const grab = () => {
     const v = id => document.getElementById(id);
     if (v('edTitle')) draft.title = v('edTitle').value;
-    if (v('edList')) draft.listId = v('edList').value;
+    if (v('edList')) draft.listId = v('edList').value || null;
     if (v('edDate')) draft.date = v('edDate').value || null;
     if (v('edTime')) draft.time = v('edTime').value || null;
     if (v('edNotes')) draft.notes = v('edNotes').value;
@@ -909,7 +922,6 @@ function openEditor(it, isNew = false) {
       if (k === 'birthday' || k === 'feast') draft.repeat = { type: 'yearly' };
       if (draft.staple) { draft.date = null; draft.repeat = null; draft.owner = 'shared'; }
       if (draft.date) draft.dateNeeded = false;
-      if (k !== 'shopping') LS.set('lastList', draft.listId);
       saveItem(draft); closeSheet(); toast(isNew ? 'Added' : 'Saved');
     }
     if (x === 'delete') { closeSheet(); removeItem(it); }
@@ -987,6 +999,9 @@ function openSettings() {
     ${['pav', 'chloe', 'shared'].map(k => `<div class="setCard"><h4>${k === 'shared' ? 'Shared items' : 'Person'}</h4>
       <div class="field"><input type="text" data-pname="${k}" value="${esc(p[k].name)}"></div>
       <div class="swatches">${Object.entries(PALETTE).map(([c, v]) => `<button class="sw ${p[k].color === c ? 'on' : ''}" title="${v[0]}" data-pc="${k}" data-c="${c}" style="background:${v[1]}"></button>`).join('')}</div></div>`).join('')}
+    <div class="setCard"><h4>New items go to</h4>
+      <div class="field"><select id="setDefList"><option value="">No list (shows in Upcoming by its date)</option>${sortedLists().filter(l => l.kind !== 'shopping').map(l => `<option value="${esc(l.id)}" ${l.id === defaultListId() ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>
+      <p class="note">Used when you add from Today, Upcoming or the + button without picking a list. Typing "cover" still sends it to your cover list.</p></div>
     <div class="setCard"><h4>Invite your partner</h4>
       ${S.demo ? '<p class="note">Invites work once the app is connected to its online database. Right now it is in demo mode.</p>' : `<p class="note">Send this link to your partner only. Anyone with it can see and change your lists.</p>
       <div class="btns"><button class="btn" data-x="share">Share invite link</button></div><p class="note" style="word-break:break-all;margin-top:8px">${esc(link)}</p>`}</div>
@@ -1013,6 +1028,11 @@ function openSettings() {
     if (x === 'import') openImport();
   };
   sheet.onchange = e => {
+    if (e.target.id === 'setDefList') {
+      const st = JSON.parse(JSON.stringify(S.settings || { people: {} }));
+      st.defaultList = e.target.value || null;
+      saveSettings(st); render(); toast(e.target.value ? 'New items go to ' + byName(e.target.value).name : 'New items go in no list'); return;
+    }
     if (e.target.dataset.pname) {
       const k = e.target.dataset.pname;
       const st = JSON.parse(JSON.stringify(S.settings || { people: {} }));
@@ -1057,6 +1077,8 @@ async function exportExcel() {
     ws['!cols'] = [{ wch: 34 }, { wch: 12 }, { wch: 10 }, { wch: 8 }, { wch: 16 }, { wch: 9 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 30 }, { wch: 40 }];
     X.utils.book_append_sheet(wb, ws, name);
   }
+  const loose = allItems().filter(i => !byName(i.listId)).sort((a, b) => (a.done - b.done) || sortByDate(a, b));
+  if (loose.length) X.utils.book_append_sheet(wb, X.utils.json_to_sheet(loose.map(rowOf)), used.has('No list') ? 'No list 2' : 'No list');
   if (S.recipes.size) {
     const ws = X.utils.json_to_sheet(sortedRecipes().map(r => ({
       Recipe: r.name, Ingredients: (r.ingredients || []).map(ingLine).join('; '), Websites: (r.links || []).join(' '),
@@ -1200,15 +1222,19 @@ function openImport() {
 // ---------- events ----------
 // ---------- quick-add preview ----------
 const QA = {}; // per input: { noDate, noRepeat, noTime, noPrio, list }
+// The list new items go to when none is picked: the one chosen in Settings, else no list (null).
 function defaultListId() {
-  const ls = sortedLists().filter(l => l.kind !== 'shopping');
-  return (ls.find(l => l.name.trim().toLowerCase() === 'household') || ls.find(l => l.kind === 'general') || ls[0])?.id;
+  const d = S.settings?.defaultList;
+  const l = d && byName(d);
+  return l && !l.archived && l.kind !== 'shopping' ? l.id : null;
 }
-// Where a quick add goes: the open list; else the list picked on its chip; else a cover list if the text says cover; else Household.
+const listLabel = id => { const l = byName(id); return l ? `${l.icon || ''} ${l.name}`.trim() : 'No list'; };
+// Where a quick add goes: the open list; else the list picked on its chip; else a cover list if the text says cover; else the default (may be no list).
 function quickTarget(inputId, text) {
+  if (S.view === 'list' && S.listId === '__none') return null;
   if (S.view === 'list' && byName(S.listId)) return S.listId;
-  const pick = QA[inputId]?.list;
-  if (pick && byName(pick)) return pick;
+  const q = QA[inputId];
+  if (q && 'list' in q) return q.list && byName(q.list) ? q.list : null;
   if (/\bcovers?\b/i.test(text)) { const c = sortedLists().find(l => l.kind === 'cover'); if (c) return c.id; }
   return defaultListId();
 }
@@ -1231,8 +1257,8 @@ function updatePreview(inp) {
   const listId = quickTarget(id, text); const l = byName(listId);
   const c = [];
   const x = k => `<button class="qx" data-qx="${k}" data-for="${esc(id)}" aria-label="Remove">✕</button>`;
-  if (S.view === 'list') c.push(`<span class="qchip">${esc(l?.icon || '')} ${esc(l?.name || '')}</span>`);
-  else c.push(`<label class="qchip qsel">${esc(l?.icon || '')} <select data-qlist="${esc(id)}">${sortedLists().filter(z => z.kind !== 'shopping').map(z => `<option value="${esc(z.id)}" ${z.id === listId ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select></label>`);
+  if (S.view === 'list') c.push(`<span class="qchip">${esc(listLabel(listId))}</span>`);
+  else c.push(`<label class="qchip qsel">${esc(l?.icon || '📥')} <select data-qlist="${esc(id)}"><option value="" ${listId ? '' : 'selected'}>No list</option>${sortedLists().filter(z => z.kind !== 'shopping').map(z => `<option value="${esc(z.id)}" ${z.id === listId ? 'selected' : ''}>${esc(z.name)}</option>`).join('')}</select></label>`);
   const noDates = l?.kind === 'longterm';
   if (p.date) c.push(`<span class="qchip ${noDates ? 'off' : dueCls(p.date)}">📅 ${esc(fmtDate(p.date))}${noDates ? ' (no dates here)' : ''}${x('date')}</span>`);
   else if (S.view === 'today' && !noDates) c.push(`<span class="qchip faint">📅 Today</span>`);
@@ -1258,17 +1284,16 @@ function quickAdd(inputId) {
   }
   if (inputId === 'recipeIn') { inp.value = ''; openRecipe(newRecipe(text), true); return; }
   const p = parseQuick(text, QA[inputId] || {});
-  const listId = quickTarget(inputId, text);
-  if (!listId) { toast('Make a list first'); return; }
+  const listId = quickTarget(inputId, text) || null;
   const l = byName(listId);
-  if (S.view === 'today' && !p.date && l.kind !== 'longterm') p.date = todayStr();
-  if (l.kind === 'longterm') { p.date = null; p.repeat = null; }
+  if (S.view === 'today' && !p.date && l?.kind !== 'longterm') p.date = todayStr();
+  if (l?.kind === 'longterm') { p.date = null; p.repeat = null; }
   const it = newItem({ listId, title: p.title, date: p.date, time: p.time, priority: p.priority, ...(p.repeat ? { repeat: p.repeat } : {}) });
-  if (l.kind === 'birthday' || l.kind === 'feast') it.repeat = { type: 'yearly' };
-  if (l.kind === 'cover') it.time = null;
+  if (l?.kind === 'birthday' || l?.kind === 'feast') it.repeat = { type: 'yearly' };
+  if (l?.kind === 'cover') it.time = null;
   saveItem(it);
   inp.value = ''; delete QA[inputId];
-  toast(`Added to ${l.name}${it.date ? ' for ' + fmtDate(it.date) : ''}`);
+  toast(`Added${l ? ' to ' + l.name : ''}${it.date ? ' for ' + fmtDate(it.date) : ''}`);
   render();
   document.getElementById(inputId)?.focus();
 }
@@ -1304,9 +1329,8 @@ function bind() {
   $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) { if (S.view === 'list') history.replaceState(null, ''); navTo(b.dataset.view); } };
   $('#chips').onclick = e => { const b = e.target.closest('[data-filter]'); if (b) { S.filter = b.dataset.filter; LS.set('filter', S.filter); render(); } };
   $('#fab').onclick = () => {
-    let listId = S.view === 'list' ? S.listId : defaultListId();
-    if (S.view === 'shop') listId = shopList()?.id;
-    if (!listId) { openListEditor(null); return; }
+    let listId = S.view === 'list' && byName(S.listId) ? S.listId : defaultListId();
+    if (S.view === 'shop') listId = shopList()?.id || null;
     const kind = byName(listId)?.kind;
     openEditor(newItem({ listId, date: S.view === 'today' && kind !== 'longterm' ? todayStr() : null }), true);
   };
