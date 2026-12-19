@@ -904,9 +904,9 @@ function parseTodoistDate(str) {
   const yNow = new Date().getFullYear();
   if ((m = s.match(/(\d{4})-(\d{2})-(\d{2})(?:[t ](\d{2}):(\d{2}))?/))) {
     out.date = `${m[1]}-${m[2]}-${m[3]}`; if (m[4]) out.time = `${m[4]}:${m[5]}`;
-  } else if ((m = s.match(/\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?/)) && monthIdx(m[1]) >= 0) {
+  } else if ((m = s.match(/\b([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?/)) && monthIdx(m[1]) >= 0) {
     out.date = futureDate(m[3] ? +m[3] : yNow, monthIdx(m[1]), +m[2], !!m[3]);
-  } else if ((m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})\.?(?:,?\s+(\d{4}))?/)) && monthIdx(m[2]) >= 0) {
+  } else if ((m = s.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})\b\.?(?:,?\s+(\d{4}))?/)) && monthIdx(m[2]) >= 0) {
     out.date = futureDate(m[3] ? +m[3] : yNow, monthIdx(m[2]), +m[1], !!m[3]);
   } else if ((m = s.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/))) {
     let y = +m[3]; if (y < 100) y += 2000; out.date = futureDate(y, +m[2] - 1, +m[1], true);
