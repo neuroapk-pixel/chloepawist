@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.3.1';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -26,7 +26,7 @@ const KINDS = {
   shopping: 'Shopping',
   longterm: 'Longer term (no dates)',
 };
-const LIST_ICONS = ['🏥', '🎂', '☕', '🏠', '🛒', '✨', '🌱', '📋', '✈️', '🎁', '💼', '🧾', '🐾', '🚗', '📚', '⛪', '🕯️', '🌙', '🎉', '💪'];
+const LIST_ICONS = ['🏥', '🗑️', '💊', '🎂', '☕', '🏠', '🛒', '✨', '🌱', '📋', '✈️', '🎁', '💼', '🧾', '🐾', '🚗', '📚', '⛪', '🕯️', '🌙', '🎉', '💪'];
 const DEFAULT_LISTS = [
   ['Cover shifts', 'cover', '🏥'],
   ['Birthdays', 'birthday', '🎂'],
