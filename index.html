@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ChloePawist</title>
+<meta name="theme-color" content="#FBF8F4">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ChloePawist">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <div class="topRow">
+      <h1 id="title">ChloePawist</h1>
+      <div class="topBtns">
+        <button class="iconBtn" id="searchBtn" aria-label="Search">&#128269;</button>
+        <button class="iconBtn" id="settingsBtn" aria-label="Settings">&#9881;</button>
+      </div>
+    </div>
+    <div id="chips" class="chips"></div>
+    <div id="banner" class="banner hidden"></div>
+  </header>
+  <main id="main"></main>
+  <button id="fab" aria-label="Add item">+</button>
+  <nav id="nav">
+    <button data-view="today"><span class="ni">&#9728;</span>Today</button>
+    <button data-view="upcoming"><span class="ni">&#128197;</span>Upcoming</button>
+    <button data-view="lists"><span class="ni">&#9776;</span>Lists</button>
+    <button data-view="shop"><span class="ni">&#128722;</span>Shop</button>
+    <button data-view="done"><span class="ni">&#10003;</span>Done</button>
+  </nav>
+</div>
+<div id="sheetWrap" class="hidden"><div id="sheetBack"></div><div id="sheet"></div></div>
+<div id="toast" class="hidden"></div>
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
