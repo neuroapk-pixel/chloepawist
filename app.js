@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -367,6 +367,13 @@ function isRepeating(it) {
   const l = byName(it.listId);
   return (it.repeat && it.repeat.type && it.repeat.type !== 'none') || l?.kind === 'feast' || l?.kind === 'birthday';
 }
+// Next date on the item's own schedule that is after today. Missed dates are skipped, never counted from the tick day.
+function nextDue(repeat, from) {
+  const t = todayStr();
+  let n = nextDate(repeat, from);
+  for (let i = 0; n && n <= t && i < 2000; i++) n = nextDate(repeat, n);
+  return n;
+}
 function tick(it) {
   if (it.staple) return;
   const before = { ...it };
@@ -377,7 +384,7 @@ function tick(it) {
     let next;
     if (l?.kind === 'feast') next = { ...it, lastDate: it.date, date: null, dateNeeded: true };
     else if (l?.kind === 'birthday' && !it.date) next = { ...it };
-    else next = { ...it, date: nextDate(it.repeat?.type ? it.repeat : { type: 'yearly' }, it.date || todayStr()), checklist: (it.checklist || []).map(c => ({ ...c, done: false })) };
+    else next = { ...it, date: nextDue(it.repeat?.type ? it.repeat : { type: 'yearly' }, it.date || todayStr()), checklist: (it.checklist || []).map(c => ({ ...c, done: false })) };
     saveItem(log); saveItem(next);
     const msg = l?.kind === 'feast' ? 'Done. It stays for next year' : next.date ? `Done. Next: ${fmtDate(next.date)}` : 'Done. It stays on the list';
     toast(msg, () => { deleteItem(log.id); saveItem(before); });
@@ -622,7 +629,7 @@ function viewRecipes() {
   let h = quickBar('New recipe, e.g. Chicken curry', 'recipeIn', false);
   h += sec(`Recipes (${rs.length})`) + card(rs.map(r => {
     const n = (r.ingredients || []).length;
-    return `<button class="listRow recipeRow" data-act="openRecipe" data-id="${esc(r.id)}"><span class="li">🍲</span><span class="ln">${esc(r.name || 'Untitled')}<small>${n} ingredient${n === 1 ? '' : 's'} · ${esc(cookedLabel(r.lastCooked))}</small></span><span class="lc">›</span></button>`;
+    return `<button class="listRow recipeRow" data-act="openRecipe" data-id="${esc(r.id)}"><span class="li">🍲</span><span class="ln">${esc(r.name || 'Untitled')}${r.draft ? ' <span class="draftTag">Draft</span>' : ''}<small>${n} ingredient${n === 1 ? '' : 's'} · ${esc(cookedLabel(r.lastCooked))}</small></span><span class="lc">›</span></button>`;
   }), 'No recipes yet. Type a name above to start one.');
   h += `<div class="hint">Open a recipe to add its website, ingredients for a week's batch and notes. Add to shop puts the ingredients on this week's shop.</div>`;
   return h;
@@ -681,12 +688,33 @@ function openRecipe(r, isNew = false) {
     if (!d.links.includes(u)) d.links.push(u);
     return true;
   };
-  const commit = () => { grab(); addIng(); if (!d.name) { toast('Give the recipe a name'); return false; } if ($('#rcLink').value.trim() && !addLink()) return false; saveRecipe(d); return true; };
+  const commit = () => { grab(); addIng(); if (!d.name) { toast('Give the recipe a name'); return false; } if ($('#rcLink').value.trim() && !addLink()) return false; d.draft = false; saveRecipe(d); return true; };
+  // Keep what's typed: save as you go. A new recipe stays marked as a draft until Save is pressed.
+  let timer = null; let lastSaved = JSON.stringify(r);
+  if (isNew) d.draft = true;
+  const autosave = (final = false) => {
+    clearTimeout(timer);
+    if (!$('#sheet').querySelector('#rcName')) return;
+    grab();
+    if (final) {
+      if ($('#rcIngN')?.value.trim()) addIng();
+      const lk = $('#rcLink')?.value; if (lk && cleanLink(lk) && !d.links.includes(cleanLink(lk))) d.links.push(cleanLink(lk));
+    }
+    const empty = !d.name && !d.ingredients.length && !d.links.length && !d.notes.trim();
+    if (empty) return;
+    if (!d.name) d.name = 'Untitled recipe';
+    const now = JSON.stringify(d);
+    if (now === lastSaved) return;
+    lastSaved = now; saveRecipe({ ...d, ingredients: d.ingredients.map(g => ({ ...g })), links: [...d.links] });
+    if (final) toast(d.draft ? 'Kept as a draft in Recipes' : 'Changes kept');
+  };
   openSheet('', () => draw(isNew ? '#rcIngN' : null));
+  sheetOnClose = () => autosave(true);
   const sheet = $('#sheet');
+  sheet.oninput = () => { clearTimeout(timer); timer = setTimeout(() => autosave(false), 800); };
   sheet.onkeydown = e => {
     if (e.key !== 'Enter') return;
-    if (e.target.id === 'rcIngN' || e.target.id === 'rcIngQ') { e.preventDefault(); grab(); if (addIng()) draw('#rcIngN'); }
+    if (e.target.id === 'rcIngN' || e.target.id === 'rcIngQ') { e.preventDefault(); grab(); if (addIng()) { draw('#rcIngN'); autosave(); } }
     if (e.target.id === 'rcLink') { e.preventDefault(); grab(); if (addLink()) draw('#rcLink'); }
   };
   sheet.onclick = e => {
@@ -694,16 +722,17 @@ function openRecipe(r, isNew = false) {
     const x = b.dataset.x; if (!x) return;
     if (x === 'close') { closeSheet(); return; }
     grab();
-    if (x === 'addIng') { if (addIng()) draw('#rcIngN'); }
+    if (x === 'addIng') { if (addIng()) { draw('#rcIngN'); autosave(); } }
     if (x === 'delIng') { d.ingredients = d.ingredients.filter(g => g.id !== b.dataset.id); draw(); }
     if (x === 'addLink') { if (addLink()) draw('#rcLink'); }
     if (x === 'delLink') { d.links.splice(+b.dataset.i, 1); draw(); }
     if (x === 'cookedToday') { d.lastCooked = todayStr(); draw(); }
-    if (x === 'save') { if (commit()) { closeSheet(); isNew && (S.view = 'shop', S.shopTab = 'recipes'); render(); toast('Recipe saved'); } }
-    if (x === 'toShop') { if (commit()) openAddToShop(d); }
+    if (x === 'save') { if (commit()) { clearTimeout(timer); sheetOnClose = null; closeSheet(); isNew && (S.view = 'shop', S.shopTab = 'recipes'); render(); toast('Recipe saved'); } }
+    if (x === 'toShop') { if (commit()) { clearTimeout(timer); openAddToShop(d); } }
     if (x === 'delete') {
       if (!confirm(`Delete the recipe "${d.name || r.name}"?`)) return;
       const keep = S.recipes.get(r.id);
+      clearTimeout(timer); sheetOnClose = null;
       deleteRecipe(r.id); closeSheet(); render();
       toast('Recipe deleted', keep ? () => { saveRecipe(keep); render(); } : null);
     }
@@ -821,7 +850,9 @@ function renderWho() {
 
 // ---------- sheets ----------
 const sheetStack = [];
+let sheetOnClose = null; // runs when a sheet closes by any route (back button, ✕, tapping outside)
 function openSheet(html, onMount) {
+  sheetOnClose = null;
   $('#sheet').innerHTML = html;
   $('#sheetWrap').classList.remove('hidden');
   if (!sheetStack.length) history.pushState({ sheet: true }, '');
@@ -830,6 +861,8 @@ function openSheet(html, onMount) {
 }
 function closeSheet(fromPop = false) {
   if ($('#sheetWrap').classList.contains('hidden')) return;
+  const f = sheetOnClose; sheetOnClose = null;
+  if (f) { try { f(); } catch (e) { console.error(e); } }
   $('#sheetWrap').classList.add('hidden');
   $('#sheet').innerHTML = '';
   if (sheetStack.length) { sheetStack.length = 0; if (!fromPop) { ignorePop = true; history.back(); } }
@@ -1385,7 +1418,13 @@ function bind() {
   }, true);
   window.addEventListener('popstate', () => {
     if (ignorePop) { ignorePop = false; return; }
-    if (!$('#sheetWrap').classList.contains('hidden')) { closeSheet(true); return; }
+    if (!$('#sheetWrap').classList.contains('hidden')) {
+      const a = document.activeElement;
+      if (a && $('#sheet').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !['checkbox', 'radio', 'button'].includes(a.type)) {
+        a.blur(); history.pushState({ sheet: true }, ''); return;
+      }
+      closeSheet(true); return;
+    }
     if (S.view === 'list') { S.view = 'lists'; S.listId = null; render(); return; }
     if (S.view !== 'today') { S.view = 'today'; render(); history.pushState({ base: true }, ''); }
   });

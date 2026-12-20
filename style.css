@@ -214,3 +214,4 @@ h2.sec.overdue { color: var(--danger); }
 .pickRow small { color: var(--ink3); font-size: 13px; }
 .pickRow .onlistTag { color: #2E8B57; }
 .btn[disabled] { opacity: 0.45; }
+.draftTag { font-size: 11px; color: #9A6B00; background: #FBF0D6; border-radius: 6px; padding: 1px 6px; vertical-align: middle; margin-left: 4px; }
