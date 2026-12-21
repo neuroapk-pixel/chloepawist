@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.6.1';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -37,7 +37,9 @@ const DEFAULT_LISTS = [
   ['Longer term', 'longterm', '🌱'],
 ];
 const REPEATS = { none: 'Does not repeat', daily: 'Every day', weekly: 'Every week', fortnightly: 'Every fortnight',
-  monthly: 'Every month', quarterly: 'Every 3 months', yearly: 'Every year', weekdays: 'Set days of the week' };
+  monthly: 'Every month', quarterly: 'Every 3 months', yearly: 'Every year', weekdays: 'Set days of the week', ndays: 'Every few days' };
+// "Every 3 days" for an every-few-days repeat, else the plain name.
+const repName = r => (r?.type === 'ndays' ? `Every ${r.n || 3} days` : REPEATS[r?.type] || '');
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -73,6 +75,7 @@ function nextDate(repeat, from) {
   if (t === 'daily') return addDays(from, 1);
   if (t === 'weekly') return addDays(from, 7);
   if (t === 'fortnightly') return addDays(from, 14);
+  if (t === 'ndays') return addDays(from, Math.max(1, +repeat.n || 3));
   if (t === 'monthly') return addMonths(from, 1, repeat.dom);
   if (t === 'quarterly') return addMonths(from, 3, repeat.dom);
   if (t === 'yearly') return addMonths(from, 12, repeat.dom);
@@ -357,6 +360,8 @@ function parseQuick(text, opts = {}) {
         const map = { day: 'daily', week: 'weekly', fortnight: 'fortnightly', month: 'monthly', year: 'yearly', quarter: 'quarterly' };
         if (map[nx]) { out.repeat = { type: map[nx] }; take('repeat', i, i + 1); i++; continue; }
         if ((nx === '3' || nx === 'three') && /^months?$/.test(lw(i + 2))) { out.repeat = { type: 'quarterly' }; take('repeat', i, i + 1, i + 2); i += 2; continue; }
+        if (/^\d{1,2}$/.test(nx) && /^days?$/.test(lw(i + 2)) && +nx >= 2) { out.repeat = { type: 'ndays', n: +nx }; take('repeat', i, i + 1, i + 2); i += 2; continue; }
+        if (nx === '2' && /^weeks?$/.test(lw(i + 2))) { out.repeat = { type: 'fortnightly' }; take('repeat', i, i + 1, i + 2); i += 2; continue; }
         if (dayWord(nx)) {
           const d = dayWord(nx)[1];
           out.repeat = { type: 'weekdays', days: [d] }; take('repeat', i, i + 1); i++;
@@ -534,7 +539,7 @@ function itemRow(it, opts = {}) {
     meta.push(`<span class="need">Date needed${it.lastDate ? ' for ' + (parseYmd(it.lastDate).getFullYear() + 1) : ''}</span>`);
   }
   if (l?.kind === 'birthday' && it.birthYear && it.date) meta.push(`<span>Turns ${parseYmd(it.date).getFullYear() - it.birthYear}</span>`);
-  if (it.repeat && it.repeat.type && it.repeat.type !== 'none' && l?.kind !== 'birthday' && l?.kind !== 'feast' && !it.done) meta.push(`<span>↻ ${esc(REPEATS[it.repeat.type].replace('Every ', '').replace('Set days of the week', daysLabel(it.repeat.days)))}</span>`);
+  if (it.repeat && it.repeat.type && it.repeat.type !== 'none' && l?.kind !== 'birthday' && l?.kind !== 'feast' && !it.done) meta.push(`<span>↻ ${esc(repName(it.repeat).replace('Every ', '').replace('Set days of the week', daysLabel(it.repeat.days)))}</span>`);
   if (opts.showList && l) meta.push(`<span>${esc(l.icon || '')} ${esc(l.name)}</span>`);
   if (it.priority === 'high') meta.push('<span class="flag">⚑ High</span>');
   if (it.priority === 'low') meta.push('<span class="flag low">Low</span>');
@@ -1016,6 +1021,7 @@ function openEditor(it, isNew = false) {
     ${k === 'feast' ? '<p class="note">Feasts stay on the list every year. After the last day passes it waits for next year\'s date.</p>' : ''}
     ${k === 'birthday' ? `<p class="note">Repeats every year.</p><div class="field"><label>Year of birth (optional, shows the age they turn)</label><input type="number" id="edBirth" inputmode="numeric" value="${esc(draft.birthYear || '')}" placeholder="e.g. 1990"></div>` : ''}
     ${draft.staple || k === 'birthday' || k === 'feast' || k === 'longterm' ? '' : `<div class="field"><label>Repeat</label><select id="edRepeat">${Object.entries(REPEATS).map(([v, l]) => `<option value="${v}" ${v === rep ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      ${rep === 'ndays' ? `<div class="row2" style="margin-top:8px;align-items:center"><span>Every</span><input type="number" id="edEvery" inputmode="numeric" min="2" max="60" value="${esc(String(draft.repeat?.n || 3))}"><span>days</span></div>` : ''}
       ${rep === 'weekdays' ? `<div class="days">${DOW.map((d, i) => `<button type="button" data-day="${i}" class="${(draft.repeat.days || []).includes(i) ? 'on' : ''}">${d}</button>`).join('')}</div>` : ''}</div>`}
     ${draft.staple ? '' : `<div class="field"><label>Priority</label>${segHtml('priority', [['high', 'High'], ['normal', 'Normal'], ['low', 'Low']], draft.priority || 'normal')}</div>`}
     <div class="field"><label>Checklist</label><div id="clRows">${draft.checklist.map((c, i) => `<div class="cl"><input type="checkbox" data-cl="${i}" ${c.done ? 'checked' : ''}><input type="text" data-clt="${i}" value="${esc(c.text)}"><button class="rm" data-clrm="${i}">×</button></div>`).join('')}</div>
@@ -1042,6 +1048,7 @@ function openEditor(it, isNew = false) {
       const r = v('edRepeat').value;
       draft.repeat = r === 'none' ? null : { type: r, days: r === 'weekdays' ? (draft.repeat?.days || []) : undefined };
       if (draft.repeat && !draft.repeat.days) delete draft.repeat.days;
+      if (r === 'ndays') draft.repeat.n = Math.min(60, Math.max(2, Math.round(+v('edEvery')?.value || +base.repeat?.n || 3)));
     }
     document.querySelectorAll('[data-clt]').forEach(el => { draft.checklist[+el.dataset.clt].text = el.value; });
     document.querySelectorAll('[data-cl]').forEach(el => { draft.checklist[+el.dataset.cl].done = el.checked; });
@@ -1258,7 +1265,7 @@ async function exportExcel() {
   const wb = X.utils.book_new();
   const rowOf = i => ({
     Item: i.title, 'Belongs to': ownerName(i.owner || 'shared'), Date: fmtDDMMYY(i.date) + (i.endDate ? ' to ' + fmtDDMMYY(i.endDate) : ''), Time: i.time ? fmtTime(i.time) : '',
-    Repeat: i.repeat?.type && i.repeat.type !== 'none' ? REPEATS[i.repeat.type] : '', Priority: i.priority === 'normal' ? '' : (i.priority || ''),
+    Repeat: i.repeat?.type && i.repeat.type !== 'none' ? repName(i.repeat) : '', Priority: i.priority === 'normal' ? '' : (i.priority || ''),
     Status: i.staple ? 'Regular item' : i.done ? 'Done' : i.dateNeeded ? 'Date needed' : 'To do',
     'Done on': fmtDDMMYY(i.doneAt), 'Done by': i.done && i.doneBy && i.doneBy !== 'auto' ? ownerName(i.doneBy) : '',
     Checklist: (i.checklist || []).map(c => (c.done ? '[x] ' : '[ ] ') + c.text).join('; '), Notes: i.notes || '',
@@ -1308,7 +1315,9 @@ function parseTodoistDate(str) {
   if (!str) return out;
   const s = str.toLowerCase().replace(/!/g, '');
   if (/\bevery\b|\beach\b|\bdaily\b|\bweekly\b|\bmonthly\b|\bquarterly\b|\byearly\b|\bannually\b/.test(s)) {
-    if (/year|annual/.test(s)) out.repeat = { type: 'yearly' };
+    let nd;
+    if ((nd = s.match(/\bevery\s+(\d{1,2})\s+days?\b/)) && +nd[1] >= 2) out.repeat = { type: 'ndays', n: +nd[1] };
+    else if (/year|annual/.test(s)) out.repeat = { type: 'yearly' };
     else if (/\b(3|three) months?\b|quarter/.test(s)) out.repeat = { type: 'quarterly' };
     else if (/2 weeks|fortnight|other week/.test(s)) out.repeat = { type: 'fortnightly' };
     else if (/month/.test(s)) out.repeat = { type: 'monthly' };
@@ -1533,7 +1542,7 @@ function updatePreview(inp) {
   const noDates = l?.kind === 'longterm';
   if (p.date) c.push(`<span class="qchip ${noDates ? 'off' : dueCls(p.date)}">📅 ${esc(fmtDate(p.date))}${noDates ? ' (no dates here)' : ''}${x('date')}</span>`);
   else if (S.view === 'today' && !noDates) c.push(`<span class="qchip faint">📅 Today</span>`);
-  if (p.repeat && !noDates) c.push(`<span class="qchip">↻ ${esc(p.repeat.type === 'weekdays' ? 'Every ' + daysLabel(p.repeat.days) : REPEATS[p.repeat.type])}${x('repeat')}</span>`);
+  if (p.repeat && !noDates) c.push(`<span class="qchip">↻ ${esc(p.repeat.type === 'weekdays' ? 'Every ' + daysLabel(p.repeat.days) : repName(p.repeat))}${x('repeat')}</span>`);
   if (p.time && l?.kind !== 'cover') c.push(`<span class="qchip">🕑 ${esc(fmtTime(p.time))}${x('time')}</span>`);
   if (p.priority !== 'normal') c.push(`<span class="qchip">⚑ ${p.priority === 'high' ? 'High' : 'Low'}${x('prio')}</span>`);
   if (p.owner) c.push(`<span class="qchip"><i class="dot" style="background:${ownerColor(p.owner, true)}"></i> For ${esc(ownerName(p.owner))}${x('who')}</span>`);
