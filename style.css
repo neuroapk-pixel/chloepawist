@@ -228,3 +228,23 @@ h2.sec.overdue { color: var(--danger); }
 .secBtns { display: flex; gap: 6px; align-items: center; }
 .trashRow { display: flex; align-items: center; gap: 8px; padding-left: 14px; border-bottom: 1px solid var(--line); }
 .trashRow:last-child { border-bottom: none; }
+
+/* 1.6: bigger tap areas and easier-to-read grey text */
+:root { --ink2: #5A616D; --ink3: #646B76; }
+.hint { font-size: 13px; }
+.iconBtn { min-width: 44px; min-height: 44px; }
+.chip { min-height: 36px; }
+.secBtn { min-height: 40px; padding: 8px 10px; margin: -8px -10px -8px 0; display: inline-flex; align-items: center; }
+.rowBtn { min-height: 38px; padding: 6px 12px; }
+.linkBtn { min-height: 40px; }
+.qx { min-width: 32px; min-height: 32px; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; }
+.qchip.qsel select { font-size: 16px; }
+.reord { gap: 4px; }
+.reord button { width: 44px; height: 34px; }
+.tick span { border-color: #8A919C; }
+.item.done .tick span { background: #8A919C; border-color: #8A919C; }
+/* Shown until the household's items have loaded, so the app doesn't flash "Nothing due". */
+.loading { text-align: center; color: var(--ink2); padding: 48px 16px; font-size: 15px; }
+.dupRow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); font-size: 15px; }
+.dupRow input { width: 22px; height: 22px; margin-top: 2px; flex: none; }
+.dupRow small { color: var(--ink2); font-size: 13px; }

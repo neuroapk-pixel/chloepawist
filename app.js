@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.6';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -59,9 +59,10 @@ const diffDays = (a, b) => Math.round((parseYmd(a) - parseYmd(b)) / 86400000); /
 const daysInMonth = (y, m) => new Date(y, m + 1, 0).getDate();
 const nowIso = () => new Date().toISOString();
 
-function addMonths(s, n) {
+// dom: the day of the month the item is meant for, so 31 Jan goes to 28 Feb and then back to 31 Mar.
+function addMonths(s, n, dom) {
   const d = parseYmd(s);
-  const day = d.getDate();
+  const day = dom || d.getDate();
   const t = new Date(d.getFullYear(), d.getMonth() + n, 1);
   t.setDate(Math.min(day, daysInMonth(t.getFullYear(), t.getMonth())));
   return ymd(t);
@@ -72,9 +73,9 @@ function nextDate(repeat, from) {
   if (t === 'daily') return addDays(from, 1);
   if (t === 'weekly') return addDays(from, 7);
   if (t === 'fortnightly') return addDays(from, 14);
-  if (t === 'monthly') return addMonths(from, 1);
-  if (t === 'quarterly') return addMonths(from, 3);
-  if (t === 'yearly') return addMonths(from, 12);
+  if (t === 'monthly') return addMonths(from, 1, repeat.dom);
+  if (t === 'quarterly') return addMonths(from, 3, repeat.dom);
+  if (t === 'yearly') return addMonths(from, 12, repeat.dom);
   if (t === 'weekdays') {
     const days = repeat.days?.length ? repeat.days : [0, 1, 2, 3, 4, 5, 6];
     for (let i = 1; i <= 7; i++) {
@@ -85,10 +86,10 @@ function nextDate(repeat, from) {
   return from;
 }
 // Same month and day, on or after today.
-function nextYearly(s, ref = todayStr()) {
+function nextYearly(s, ref = todayStr(), dom) {
   let c = s;
   let guard = 0;
-  while (c < ref && guard++ < 200) c = addMonths(c, 12);
+  while (c < ref && guard++ < 200) c = addMonths(c, 12, dom);
   return c;
 }
 function fmtDate(s, withDow = true) {
@@ -178,10 +179,10 @@ class FireStore {
   constructor(code, cfg) { this.code = code; this.cfg = cfg; }
   async start(onData) {
     const base = `https://www.gstatic.com/firebasejs/${FB_VER}`;
-    const [{ initializeApp }, auth, fs] = await Promise.all([
+    const [{ initializeApp, getApps }, auth, fs] = await Promise.all([
       import(`${base}/firebase-app.js`), import(`${base}/firebase-auth.js`), import(`${base}/firebase-firestore.js`)]);
     this.fs = fs;
-    const app = initializeApp(this.cfg);
+    const app = getApps().length ? getApps()[0] : initializeApp(this.cfg); // Try again after a failed start reuses it.
     let db;
     try {
       db = fs.initializeFirestore(app, { localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }) });
@@ -262,7 +263,12 @@ function housekeep() {
     const l = byName(it.listId);
     if (!l || !it.date || (it.endDate || it.date) >= t) continue;
     if (l.kind === 'cover') { const d = parseYmd(it.date); d.setHours(23); patchItem(it.id, { done: true, doneAt: d.toISOString(), doneBy: 'auto' }); }
-    else if (l.kind === 'birthday') patchItem(it.id, { date: nextYearly(it.date, t) });
+    else if (l.kind === 'birthday') {
+      const dom = anchorDom(it, { type: 'yearly' });
+      const f = { date: nextYearly(it.date, t, dom) };
+      if (dom > 28 && it.repeat?.dom !== dom) f.repeat = { ...(it.repeat || {}), type: 'yearly', dom };
+      patchItem(it.id, f);
+    }
     else if (l.kind === 'feast') patchItem(it.id, { lastDate: it.date, lastEnd: it.endDate || null, date: null, endDate: null, dateNeeded: true });
   }
   // Recently deleted things are kept for 30 days.
@@ -413,6 +419,11 @@ function isRepeating(it) {
   return (it.repeat && it.repeat.type && it.repeat.type !== 'none') || l?.kind === 'feast' || l?.kind === 'birthday';
 }
 // Next date on the item's own schedule that is after today. Missed dates are skipped, never counted from the tick day.
+// The day of the month a monthly, 3-monthly or yearly item belongs on (kept once a short month has moved it).
+function anchorDom(it, rep = it.repeat) {
+  if (!rep || !['monthly', 'quarterly', 'yearly'].includes(rep.type) || !it.date) return undefined;
+  return it.repeat?.dom || parseYmd(it.date).getDate();
+}
 function nextDue(repeat, from) {
   const t = todayStr();
   let n = nextDate(repeat, from);
@@ -429,7 +440,13 @@ function tick(it) {
     let next;
     if (l?.kind === 'feast') next = { lastDate: it.date, lastEnd: it.endDate || null, date: null, endDate: null, dateNeeded: true };
     else if (l?.kind === 'birthday' && !it.date) next = {};
-    else next = { date: nextDue(it.repeat?.type ? it.repeat : { type: 'yearly' }, it.date || todayStr()), checklist: (it.checklist || []).map(c => ({ ...c, done: false })) };
+    else {
+      const rep = it.repeat?.type ? { ...it.repeat } : { type: 'yearly' };
+      const dom = anchorDom(it, rep);
+      if (dom) rep.dom = dom;
+      next = { date: nextDue(rep, it.date || todayStr()), checklist: (it.checklist || []).map(c => ({ ...c, done: false })) };
+      if (dom > 28 && it.repeat?.dom !== dom) next.repeat = rep;
+    }
     saveItem(log);
     if (Object.keys(next).length) patchItem(it.id, next);
     const keys = Object.keys(next);
@@ -911,6 +928,13 @@ function render() {
   showBanner(banners.join(' '));
   const navView = S.view.startsWith('list') ? 'lists' : S.view;
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.view === navView));
+  // Until the lists have loaded, say so rather than showing empty views.
+  if (S.loaded.size < COLLS.length) {
+    $('#main').innerHTML = S.connectFailed
+      ? `<div class="loading"><p>Can't reach your lists right now.</p><button class="btn light" data-act="retryConnect">Try again</button></div>`
+      : '<div class="loading">Loading your lists…</div>';
+    return;
+  }
   const y = window.scrollY;
   const keepFocus = document.activeElement?.id;
   const keepVal = keepFocus ? document.activeElement.value : null;
@@ -1070,6 +1094,12 @@ function openEditor(it, isNew = false) {
     if (k !== 'feast') draft.endDate = null;
     if (draft.staple) { draft.date = null; draft.repeat = null; draft.owner = 'shared'; }
     if (draft.date) draft.dateNeeded = false;
+    // A changed date or repeat starts a new day of the month.
+    if (draft.repeat) {
+      draft.repeat = { ...draft.repeat };
+      if (base.repeat?.dom && draft.date === base.date && draft.repeat.type === base.repeat.type) draft.repeat.dom = base.repeat.dom;
+      else delete draft.repeat.dom;
+    }
     if (isNew || !S.items.get(it.id)) saveItem(draft);
     else { const f = diffFields(base, draft); if (Object.keys(f).length) patchItem(it.id, f); }
     return true;
@@ -1314,7 +1344,8 @@ function todoistRows(text) {
   if (!rows.length) return [];
   const head = rows[0].map(h => h.trim().toUpperCase());
   const col = n => head.indexOf(n);
-  const ci = { type: col('TYPE'), content: col('CONTENT'), desc: col('DESCRIPTION'), prio: col('PRIORITY'), indent: col('INDENT'), date: col('DATE') };
+  const ci = { type: col('TYPE'), content: col('CONTENT'), desc: col('DESCRIPTION'), prio: col('PRIORITY'), indent: col('INDENT'), date: col('DATE'),
+    list: col('LIST'), who: col('RESPONSIBLE'), time: col('TIME') };
   if (ci.content < 0) return [];
   const out = [];
   for (const r of rows.slice(1)) {
@@ -1324,63 +1355,132 @@ function todoistRows(text) {
     if (!title) continue;
     const d = parseTodoistDate(ci.date >= 0 ? r[ci.date] : '');
     const pr = ci.prio >= 0 ? +r[ci.prio] : 1;
-    out.push({ title, notes: ci.desc >= 0 ? (r[ci.desc] || '').trim() : '', indent: ci.indent >= 0 ? +r[ci.indent] || 1 : 1,
-      priority: pr >= 3 ? 'high' : 'normal', rawDate: ci.date >= 0 ? (r[ci.date] || '').trim() : '', ...d });
+    const row = { title, notes: ci.desc >= 0 ? (r[ci.desc] || '').trim() : '', indent: ci.indent >= 0 ? +r[ci.indent] || 1 : 1,
+      priority: pr >= 3 ? 'high' : 'normal', rawDate: ci.date >= 0 ? (r[ci.date] || '').trim() : '', ...d,
+      list: ci.list >= 0 ? (r[ci.list] || '').trim() : '', owner: ci.who >= 0 ? whoFromText(r[ci.who]) : null };
+    if (ci.time >= 0 && /^\d{1,2}:\d{2}$/.test((r[ci.time] || '').trim())) row.time = (r[ci.time] || '').trim().padStart(5, '0');
+    out.push(row);
   }
   return out;
+}
+// "Chloe (2)" or "Pav" in Todoist's Responsible column, or Shared.
+function whoFromText(s) {
+  const w = String(s || '').replace(/\(.*?\)/g, '').trim().toLowerCase();
+  if (!w) return null;
+  const p = people();
+  for (const k of ['pav', 'chloe', 'shared']) if (w === k || w === p[k].name.toLowerCase()) return k;
+  return null;
+}
+// Words that say what a task is, for spotting one that is already in the app.
+const DUP_SKIP = new Set(['with', 'from', 'this', 'that', 'have', 'into', 'about', 'time', 'appt', 'appointment', 'party', 'birthday', 'bday', 'meet', 'catch', 'catchup']);
+const normTitle = s => String(s || '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const keyWords = s => new Set(normTitle(s).split(' ').filter(w => w.length >= 4 && !DUP_SKIP.has(w) && !/^\d+$/.test(w)));
+// An item already in ChloePawist that looks like the same task: same title, or same day and a shared key word.
+function findExisting(p) {
+  const nt = normTitle(p.title); const kw = keyWords(p.title);
+  let best = null;
+  for (const it of allItems()) {
+    if (it.logOf) continue;
+    if (normTitle(it.title) === nt && (!p.date || !it.date || it.date === p.date || isRepeating(it))) return it;
+    if (p.date && it.date === p.date && [...keyWords(it.title)].some(w => kw.has(w))) best = best || it;
+  }
+  return best;
+}
+// The list a name in the file goes to: same name, else one whose first word matches.
+function guessList(name) {
+  const n = normTitle(name); if (!n) return '';
+  const ls = sortedLists();
+  const exact = ls.find(l => normTitle(l.name) === n);
+  if (exact) return exact.id;
+  const first = n.split(' ')[0];
+  const loose = first.length >= 4 && ls.find(l => normTitle(l.name).split(' ').includes(first));
+  return loose ? loose.id : '__new';
 }
 function readText(f) {
   return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result || '')); r.onerror = rej; r.readAsText(f); });
 }
 function openImport() {
   let parsed = null; let fileName = '';
+  let groups = [];   // [{ name, target }] when the file names a list for each task
+  let addAnyway = new Set(); // rows that look like they're already in the app but are to be added anyway
+  const ownerLine = () => {
+    const c = {}; for (const p of parsed) if (p.indent <= 1) { const o = p.owner || 'shared'; c[o] = (c[o] || 0) + 1; }
+    return Object.entries(c).map(([o, n]) => `${esc(ownerName(o))}: ${n}`).join(', ');
+  };
+  const listOpts = sel => `<option value="__new" ${sel === '__new' ? 'selected' : ''}>A new list</option><option value="__none" ${sel === '__none' ? 'selected' : ''}>No list</option>${sortedLists().map(l => `<option value="${esc(l.id)}" ${sel === l.id ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}`;
   const draw = () => {
     const ls = sortedLists();
+    const dups = parsed ? parsed.map((p, i) => ({ p, i, ex: p.indent <= 1 ? findExisting(p) : null })).filter(d => d.ex) : [];
+    const toAdd = parsed ? parsed.filter((p, i) => p.indent <= 1 && !(dups.some(d => d.i === i) && !addAnyway.has(i))).length : 0;
     $('#sheet').innerHTML = `<div class="sheetHead"><h3>Import from Todoist</h3><button class="iconBtn" data-x="close">✕</button></div>
       <p class="note">Choose a Todoist CSV export file. Each Todoist project is its own file.</p>
       <div class="field"><input type="file" id="impFile" accept=".csv,text/csv"></div>
-      ${parsed ? `<div class="setCard"><b>${parsed.length} items found</b> in ${esc(fileName)}.
-        <p class="note">${parsed.filter(p => p.date).length} with dates, ${parsed.filter(p => p.repeat).length} repeating. Sub-tasks become checklist steps.</p></div>
-        <div class="field"><label>Put them in</label><select id="impList"><option value="__new">A new list called "${esc(fileName)}"</option>${ls.map(l => `<option value="${esc(l.id)}">${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>
-        <div class="btns"><button class="btn" data-x="go">Import ${parsed.length} items</button></div>` : ''}`;
+      ${parsed ? `<div class="setCard"><b>${parsed.filter(p => p.indent <= 1).length} items found</b> in ${esc(fileName)}.
+        <p class="note">${parsed.filter(p => p.date).length} with dates, ${parsed.filter(p => p.repeat).length} repeating. Sub-tasks become checklist steps.${parsed.some(p => p.owner) ? ` For: ${ownerLine()}.` : ''}</p></div>
+        ${groups.length ? `<div class="setCard"><h4>Where they go</h4>${groups.map((g, gi) => `<div class="field"><label>${esc(g.name || 'No list given')} (${parsed.filter(p => p.indent <= 1 && p.list === g.name).length})</label><select data-grp="${gi}">${listOpts(g.target)}</select>${g.target === '__new' ? `<p class="note">Makes a new list called "${esc(g.name || fileName)}".</p>` : ''}</div>`).join('')}</div>`
+          : `<div class="field"><label>Put them in</label><select id="impList"><option value="__new">A new list called "${esc(fileName)}"</option>${ls.map(l => `<option value="${esc(l.id)}">${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>`}
+        ${dups.length ? `<div class="setCard"><h4>Looks already in ChloePawist (${dups.length})</h4><p class="note">These are left out. Tick any you want added anyway.</p>
+          ${dups.map(d => `<label class="dupRow"><input type="checkbox" data-dup="${d.i}" ${addAnyway.has(d.i) ? 'checked' : ''}><span><b>${esc(d.p.title)}</b>${d.p.date ? ` · ${esc(fmtDate(d.p.date))}` : ''}<br><small>Already there: ${esc(d.ex.title)}${d.ex.date ? ` · ${esc(fmtDate(d.ex.date))}` : ''}</small></span></label>`).join('')}</div>` : ''}
+        <div class="btns"><button class="btn" data-x="go" ${toAdd ? '' : 'disabled'}>Import ${toAdd} items</button></div>` : ''}`;
+    const sel = $('#impList');
+    if (sel && !groups.length) {
+      const match = ls.find(l => l.name.toLowerCase().includes(fileName.toLowerCase().split(' ')[0]) || fileName.toLowerCase().includes(l.name.toLowerCase().split(' ')[0]));
+      if (match) sel.value = match.id;
+    }
   };
   openSheet('', draw);
   const sheet = $('#sheet');
   sheet.onchange = async e => {
+    if (e.target.dataset.grp != null) { groups[+e.target.dataset.grp].target = e.target.value; draw(); return; }
+    if (e.target.dataset.dup != null) { const i = +e.target.dataset.dup; e.target.checked ? addAnyway.add(i) : addAnyway.delete(i); draw(); return; }
     if (e.target.id !== 'impFile' || !e.target.files[0]) return;
     const f = e.target.files[0];
     fileName = f.name.replace(/\.csv$/i, '').replace(/[_]/g, ' ').trim() || 'Imported';
     parsed = todoistRows(await readText(f));
+    addAnyway = new Set();
     if (!parsed.length) { toast('No tasks found in that file'); parsed = null; }
+    groups = parsed && parsed.some(p => p.list) ? [...new Set(parsed.filter(p => p.indent <= 1).map(p => p.list))].map(name => ({ name, target: name ? guessList(name) : '__none' })) : [];
     draw();
-    // Guess a matching list by name.
-    const match = sortedLists().find(l => l.name.toLowerCase().includes(fileName.toLowerCase().split(' ')[0]) || fileName.toLowerCase().includes(l.name.toLowerCase().split(' ')[0]));
-    if (match && $('#impList')) $('#impList').value = match.id;
   };
   sheet.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.x === 'close') closeSheet();
     if (b.dataset.x === 'go' && parsed) {
-      let listId = $('#impList').value;
-      if (listId === '__new') {
-        const l = { id: uid(), name: fileName, kind: 'general', icon: '📋', order: Date.now(), archived: false };
-        saveList(l); listId = l.id;
-      }
-      const kind = byName(listId)?.kind;
-      let last = null; let n = 0;
-      for (const p of parsed) {
-        if (p.indent > 1 && last) { last.checklist.push({ id: uid(6), text: p.title, done: false }); continue; }
+      const made = {};
+      const listFor = p => {
+        if (!groups.length) {
+          const v = $('#impList').value;
+          if (v !== '__new') return v;
+          return made[fileName] || (made[fileName] = (() => { const l = { id: uid(), name: fileName, kind: 'general', icon: '📋', order: Date.now(), archived: false }; saveList(l); return l.id; })());
+        }
+        const g = groups.find(x => x.name === p.list);
+        if (!g || g.target === '__none') return null;
+        if (g.target !== '__new') return g.target;
+        const nm = g.name || fileName;
+        return made[nm] || (made[nm] = (() => { const l = { id: uid(), name: nm, kind: 'general', icon: '📋', order: Date.now() + Object.keys(made).length, archived: false }; saveList(l); return l.id; })());
+      };
+      // Decide what is already there before adding anything, so tasks in the same file don't count as each other's copies.
+      const skip = new Set(parsed.map((p, i) => (p.indent <= 1 && !addAnyway.has(i) && findExisting(p) ? i : -1)));
+      let last = null; let n = 0; let skipKids = false; const touched = new Set();
+      parsed.forEach((p, i) => {
+        if (p.indent > 1) { if (last && !skipKids) last.checklist.push({ id: uid(6), text: p.title, done: false }); return; }
         if (last) saveItem(last);
+        last = null; skipKids = false;
+        if (skip.has(i)) { skipKids = true; return; }
+        const listId = listFor(p); touched.add(listId);
+        const kind = byName(listId)?.kind;
         let repeat = p.repeat;
         if (kind === 'birthday' || kind === 'feast') repeat = { type: 'yearly' };
         let date = p.date;
         if (kind === 'longterm') { date = null; repeat = null; }
         const notes = [p.notes, !p.date && p.rawDate ? `Todoist date: ${p.rawDate}` : ''].filter(Boolean).join('\n');
-        last = newItem({ listId, title: p.title, notes, priority: p.priority, date, time: kind === 'cover' ? null : p.time, repeat, order: Date.now() + n++ });
-      }
+        last = newItem({ listId, title: p.title, notes, priority: p.priority, date, time: kind === 'cover' ? null : p.time, repeat, owner: p.owner || 'shared', order: Date.now() + n++ });
+      });
       if (last) saveItem(last);
-      closeSheet(); S.housekept = ''; housekeep(); S.view = 'list'; S.listId = listId; render();
-      toast(`Imported ${parsed.length} items`);
+      closeSheet(); S.housekept = ''; housekeep();
+      if (touched.size === 1) { const id = [...touched][0]; S.view = 'list'; S.listId = id === null ? '__none' : id; } else S.view = 'today';
+      render();
+      toast(`Imported ${n} items`);
     }
   };
 }
@@ -1550,6 +1650,7 @@ function bind() {
       document.getElementById(id)?.focus();
     }
     if (a === 'clearFilter') { S.filter = 'all'; LS.set('filter', 'all'); render(); }
+    if (a === 'retryConnect') { S.connectFailed = false; render(); connect(); }
     if (a === 'seeDone') navTo('done');
     if (a === 'clearShopDone') {
       const sl = shopList(); if (!sl) return;
@@ -1607,8 +1708,14 @@ async function startNew() {
 }
 async function connect() {
   store = S.demo ? new LocalStore(S.code) : new FireStore(S.code, window.CP_CONFIG.firebase);
+  S.connectFailed = false;
   try { await store.start(onData); return true; }
-  catch (e) { showBanner('Could not connect: ' + e.message + '. Check your signal and try again.'); console.error(e); return false; }
+  catch (e) {
+    S.connectFailed = true; console.error(e);
+    if (S.me && S.loaded.size < COLLS.length) render();
+    showBanner('Could not connect: ' + e.message + '. Check your signal and try again.');
+    return false;
+  }
 }
 
 async function init() {
