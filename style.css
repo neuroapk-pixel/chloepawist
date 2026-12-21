@@ -262,3 +262,6 @@ h2.sec.overdue { color: var(--danger); }
 .field .edq input[type=text] { position: relative; z-index: 1; background: transparent; font-size: 16px; line-height: 20px; }
 .field .edq .qhl { padding: 12px 13px; }
 .field .edq + .qchips { margin-top: 8px; }
+
+/* 1.11: sections inside a list */
+.qhl .mk-sec { background: #D3ECE8; }

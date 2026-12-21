@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.10';
+const APP_VERSION = '1.11';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -359,6 +359,9 @@ function parseQuick(text, opts = {}) {
   const lw = i => (words[i] || '').toLowerCase().replace(/[,.]$/, '');
   const dayWord = w => DAY_WORDS.find(([re]) => re.test(w));
   const upcoming = d => addDays(t, (d - parseYmd(t).getDay() + 7) % 7);
+  // #section, @person and !high at either end don't stop a day word from counting as first or last.
+  let firstIdx = 0; while (firstIdx < words.length - 1 && /^[#@!]/.test(words[firstIdx])) firstIdx++;
+  let lastIdx = words.length - 1; while (lastIdx > 0 && /^[#@!]/.test(words[lastIdx])) lastIdx--;
   for (let i = 0; i < words.length; i++) {
     const w = lw(i);
     const nx = lw(i + 1);
@@ -399,7 +402,7 @@ function parseQuick(text, opts = {}) {
       }
       const dw = dayWord(w);
       // A bare day word ("sun", "sat") only counts at the start or end, or next to a time, so "Buy sun cream" stays as typed.
-      const dayPos = i === 0 || i === words.length - 1 || ['on', 'by', 'due', 'till', 'until', 'before'].includes(lw(i - 1))
+      const dayPos = i === 0 || i === words.length - 1 || i === firstIdx || i === lastIdx || ['on', 'by', 'due', 'till', 'until', 'before'].includes(lw(i - 1))
         || /^\d{1,2}(:\d{2})?(am|pm)$/.test(nx) || ['cover', 'covers', 'morning', 'arvo', 'afternoon', 'evening', 'night', 'lunch', 'dinner', 'tonight'].includes(nx);
       if (dw && !fromDay && dayPos) { out.date = upcoming(dw[1]); out.dayWordIdx = i; take('date', i); continue; }
     }
@@ -420,6 +423,13 @@ function parseQuick(text, opts = {}) {
       if (['daily', 'weekly', 'fortnightly', 'monthly', 'quarterly', 'yearly', 'annually'].includes(w)) {
         out.repeat = { type: w === 'annually' ? 'yearly' : w }; take('repeat', i); continue;
       }
+    }
+    // "#family" puts the item in that section of its list. The start of a section's name is enough.
+    if (!opts.noSec && !out.section && opts.sections?.length && (m = w.match(/^#(.+)$/))) {
+      const key = m[1].replace(/[-_]/g, ' ');
+      const flat = s => normSec(s).replace(/\s/g, '');
+      const hit = opts.sections.find(s => normSec(s) === normSec(key)) || (key.length >= 2 && opts.sections.find(s => flat(s).startsWith(flat(key))));
+      if (hit) { out.section = hit; take('sec', i); continue; }
     }
     if (!opts.noPrio && out.priority === 'normal') {
       if (['!high', '!!', 'p1', '!urgent'].includes(w)) { out.priority = 'high'; take('prio', i); continue; }
@@ -447,17 +457,21 @@ function parseQuick(text, opts = {}) {
 
 // ---------- actions ----------
 let undoFn = null;
-function toast(msg, undo) {
+function toast(msg, undo, ms) {
   const el = $('#toast');
   el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button id="undoBtn">Undo</button>' : ''}`;
   el.classList.remove('hidden');
   undoFn = undo || null;
   if (undo) $('#undoBtn').onclick = () => { const f = undoFn; undoFn = null; el.classList.add('hidden'); f && f(); };
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.add('hidden'), undo ? 6000 : 2500);
+  toast.t = setTimeout(() => el.classList.add('hidden'), ms || (undo ? 6000 : 2500));
 }
 function showBanner(msg) { const b = $('#banner'); b.textContent = msg; b.classList.toggle('hidden', !msg); }
 
+// Optional sections inside a list (e.g. Family, Friends, Work), set in Edit list.
+const normSec = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+const listSections = l => (l && l.kind !== 'shopping' && l.kind !== 'cover' && Array.isArray(l.sections)) ? l.sections.filter(s => normSec(s)) : [];
+const secOf = (l, s) => listSections(l).find(x => normSec(x) === normSec(s)) || null;
 // The person a list's new items are for, set in Edit list. Shared when none is set.
 const listOwner = id => { const o = byName(id)?.owner; return o === 'pav' || o === 'chloe' ? o : 'shared'; };
 // Who the quick add bar starts on: the person picked on its button, else the default of the list it adds to.
@@ -491,6 +505,10 @@ function nextDue(repeat, from) {
 function tick(it) {
   if (it.staple) return;
   const before = { ...it };
+  // Ticking the other person's item goes through, but the toast says whose it was and stays up longer.
+  const theirs = (it.owner === 'pav' || it.owner === 'chloe') && S.me && it.owner !== S.me;
+  const tmsg = m => theirs ? `Ticked ${ownerName(it.owner)}'s item${m === 'Done' ? '' : '. ' + m.replace(/^Done\. /, '')}` : m;
+  const tms = theirs ? 10000 : undefined;
   const l = byName(it.listId);
   if (isRepeating(it)) {
     const log = { ...it, id: uid(), done: true, doneAt: nowIso(), doneBy: S.me, logOf: it.id, prevDate: it.date || null,
@@ -509,10 +527,10 @@ function tick(it) {
     if (Object.keys(next).length) patchItem(it.id, next);
     const keys = Object.keys(next);
     const msg = l?.kind === 'feast' ? 'Done. It stays for next year' : (next.date || it.date) ? `Done. Next: ${fmtDate(next.date || it.date)}` : 'Done. It stays on the list';
-    toast(msg, () => { deleteItem(log.id); if (keys.length) patchItem(it.id, pick(before, keys)); });
+    toast(tmsg(msg), () => { deleteItem(log.id); if (keys.length) patchItem(it.id, pick(before, keys)); }, tms);
   } else {
     patchItem(it.id, { done: true, doneAt: nowIso(), doneBy: S.me });
-    toast('Done', () => patchItem(it.id, pick(before, ['done', 'doneAt', 'doneBy'])));
+    toast(tmsg('Done'), () => patchItem(it.id, pick(before, ['done', 'doneAt', 'doneBy'])), tms);
   }
 }
 function untick(it) {
@@ -728,6 +746,19 @@ function viewList(id) {
   const act = all.filter(i => !i.done && matchesFilter(i));
   let h = `<div class="sheetHead" style="margin-top:8px"><h3>${esc(l.icon || '')} ${esc(l.name)}</h3><button class="secBtn" data-act="editList" data-id="${esc(id)}">Edit list</button></div>` + (l.kind === 'shopping' ? '' : filterNote());
   h += quickBar(l.kind === 'cover' ? 'e.g. "Tuez cover 5 jan"' : l.kind === 'birthday' ? 'e.g. "Mum 12 mar"' : l.kind === 'feast' ? 'e.g. "Feast name 6 jan"' : 'Add to ' + l.name);
+  // A list with sections shows each section with its items, still by date, and items with no section under Other.
+  const secs = listSections(l);
+  if (secs.length && !S.reorder) {
+    const groups = secs.map(s => ({ name: s, items: [] })); const other = { name: 'Other', items: [] };
+    for (const i of act) (groups.find(g => normSec(g.name) === normSec(i.section)) || other).items.push(i);
+    const ord = l.kind === 'longterm' ? (a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0)
+      : (a, b) => (a.date ? 0 : 1) - (b.date ? 0 : 1) || sortByDate(a, b);
+    const row = i => l.kind === 'feast' && !i.date ? itemRow(i, { right: `<button class="rowBtn" data-act="open">Set date</button>` }) : itemRow(i);
+    const shown = [...groups, other].filter(g => g.items.length);
+    shown.forEach((g, n) => { h += sec(`${g.name} (${g.items.length})`, n === 0 && l.kind === 'longterm' && act.length > 1 ? `<button class="secBtn" data-act="toggleReorder">Reorder</button>` : '') + card(g.items.sort(ord).map(row)); });
+    if (!shown.length) h += `<div class="empty">Nothing here yet.</div>`;
+    return h + doneSection(all, id);
+  }
   if (l.kind === 'cover') {
     const covers = all.filter(i => i.date);
     const year = String(new Date().getFullYear());
@@ -1112,6 +1143,7 @@ function openEditor(it, isNew = false) {
     <div class="field"><div class="edq"><div class="qhl" id="edTitle_hl" aria-hidden="true"></div><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}" autocomplete="off"></div><div class="qchips" id="edTitle_chips"></div></div>
     ${draft.staple ? '' : `<div class="field"><label>Who it's for</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
     ${k === 'shopping' ? `<div class="field"><label>Store (optional)</label><select id="edStore"><option value="" ${itemStore(draft) ? '' : 'selected'}>Any store</option>${storeNames().map(n => `<option value="${esc(n)}" ${normStore(n) === normStore(itemStore(draft)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new">New store…</option></select></div>` : `<div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>`}
+    ${listSections(byName(draft.listId)).length ? `<div class="field"><label>Section</label><select id="edSection"><option value="" ${secOf(byName(draft.listId), draft.section) ? '' : 'selected'}>None (shows under Other)</option>${listSections(byName(draft.listId)).map(s => `<option value="${esc(s)}" ${normSec(s) === normSec(draft.section) ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : ''}
     ${k === 'shopping' ? `<div class="field"><label><input type="checkbox" id="edStaple" ${draft.staple ? 'checked' : ''}> Regular item (never ticked off)</label></div>` : ''}
     ${draft.staple || k === 'longterm' ? '' : `<div class="field"><label>${k === 'feast' ? "This year's date" : 'Date'}</label><div class="row2"><input type="date" id="edDate" value="${esc(draft.date || '')}">${k === 'cover' || k === 'birthday' || k === 'feast' ? '' : `<input type="time" id="edTime" value="${esc(draft.time || '')}">`}</div>
       ${draft.date ? '<button class="linkBtn" data-x="noDate">Remove date</button>' : ''}</div>`}
@@ -1149,7 +1181,7 @@ function openEditor(it, isNew = false) {
     let p = null;
     if (inp && reads() && text.trim()) {
       const k = kindOf(); const yearly = k === 'birthday' || k === 'feast';
-      p = parseQuick(text, { ...EQ, noDate: EQ.noDate || k === 'longterm', noTime: EQ.noTime || yearly || k === 'cover' || k === 'longterm', noRepeat: EQ.noRepeat || yearly || k === 'longterm' });
+      p = parseQuick(text, { ...EQ, sections: listSections(byName(draft.listId)), noDate: EQ.noDate || k === 'longterm', noTime: EQ.noTime || yearly || k === 'cover' || k === 'longterm', noRepeat: EQ.noRepeat || yearly || k === 'longterm' });
     }
     for (const f of ['date', 'time']) {
       if (p && p[f]) { if (!auto[f]) kept[f] = draft[f]; auto[f] = true; setField(f, p[f]); if (f === 'date') draft.dateNeeded = false; }
@@ -1164,6 +1196,7 @@ function openEditor(it, isNew = false) {
       if (p?.repeat) c.push(`<span class="qchip">↻ ${esc(p.repeat.type === 'weekdays' ? 'Every ' + daysLabel(p.repeat.days) : repName(p.repeat))}${x('repeat')}</span>`);
       if (p && p.priority !== 'normal') c.push(`<span class="qchip">⚑ ${p.priority === 'high' ? 'High' : 'Low'}${x('prio')}</span>`);
       if (p?.owner) c.push(`<span class="qchip"><i class="dot" style="background:${ownerColor(p.owner, true)}"></i> For ${esc(ownerName(p.owner))}${x('who')}</span>`);
+      if (p?.section) c.push(`<span class="qchip"># ${esc(p.section)}${x('sec')}</span>`);
       chips.innerHTML = c.join('');
     }
     return p;
@@ -1173,6 +1206,7 @@ function openEditor(it, isNew = false) {
     if (v('edTitle')) draft.title = v('edTitle').value;
     if (v('edList')) draft.listId = v('edList').value || null;
     if (v('edStore') && v('edStore').value !== '__new') draft.store = v('edStore').value || null;
+    if (v('edSection')) draft.section = v('edSection').value || null;
     if (v('edDate')) draft.date = v('edDate').value || null;
     if (v('edTime')) draft.time = v('edTime').value || null;
     if (v('edEnd')) draft.endDate = v('edEnd').value || null;
@@ -1197,6 +1231,7 @@ function openEditor(it, isNew = false) {
     if (e.target.id === 'edDate') { EQ.noDate = true; auto.date = false; }
     if (e.target.id === 'edTime') { EQ.noTime = true; auto.time = false; }
     if (e.target.id === 'edRepeat') EQ.noRepeat = true;
+    if (e.target.id === 'edSection') EQ.noSec = true;
     if (e.target.id === 'edStore' && e.target.value === '__new') { grab(); const n = askStore(); if (n) draft.store = n; draw(); return; }
     if (['edList', 'edRepeat', 'edStaple', 'edDate'].includes(e.target.id)) {
       grab();
@@ -1243,6 +1278,7 @@ function openEditor(it, isNew = false) {
       if (pq.repeat) draft.repeat = pq.repeat;
       if (pq.priority !== 'normal') draft.priority = pq.priority;
       if (pq.owner) draft.owner = pq.owner;
+      if (pq.section) draft.section = pq.section;
     }
     const t = $('#clNew')?.value.trim(); if (t) draft.checklist.push({ id: uid(6), text: t, done: false });
     if (!draft.title.trim()) { toast('Give it a title first'); return false; }
@@ -1251,6 +1287,7 @@ function openEditor(it, isNew = false) {
     if (k === 'birthday' || k === 'feast') draft.repeat = { type: 'yearly' };
     if (k !== 'feast') draft.endDate = null;
     if (draft.staple) { draft.date = null; draft.repeat = null; draft.owner = 'shared'; }
+    draft.section = secOf(byName(draft.listId), draft.section);
     // Shopping items all live in the one shopping list; the store says where.
     if (k === 'shopping') { const main = shopList(); if (main && draft.listId !== main.id) { draft.store = draft.store || itemStore(draft) || null; draft.listId = main.id; } }
     if (draft.date) draft.dateNeeded = false;
@@ -1276,6 +1313,7 @@ function openListEditor(l, preset) {
       <div class="field"><label>Name</label><input type="text" id="lnName" value="${esc(d.name)}" placeholder="List name"></div>
       <div class="field"><label>Icon</label><div class="icons">${LIST_ICONS.map(ic => `<button type="button" data-icon="${ic}" class="${ic === d.icon ? 'on' : ''}">${ic}</button>`).join('')}</div></div>
       ${d.kind === 'shopping' ? '' : `<div class="field"><label>New items are for</label>${segHtml('lnOwner', [['shared', people().shared.name, ownerColor('shared')], ['pav', people().pav.name, ownerColor('pav')], ['chloe', people().chloe.name, ownerColor('chloe')]], d.owner || 'shared')}<p class="note">You can still change it on each item.</p></div>`}
+      ${d.kind === 'shopping' || d.kind === 'cover' ? '' : `<div class="field"><label>Sections (optional)</label><input type="text" id="lnSecs" value="${esc((d.sections || []).join(', '))}" placeholder="e.g. Family, Friends, Work"><p class="note">Separate them with commas. Items are grouped under these inside the list, and items with no section show under Other.</p></div>`}
       <div class="field"><label>Type</label><select id="lnKind">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}" ${k === d.kind ? 'selected' : ''}>${v}</option>`).join('')}</select>
       <p class="note">Cover shifts count your covers. Birthdays and feasts repeat every year. Longer term has no dates.</p></div>
       <div class="btns"><button class="btn" data-x="save">Save</button></div>
@@ -1284,7 +1322,11 @@ function openListEditor(l, preset) {
   };
   openSheet('', draw);
   const sheet = $('#sheet');
-  const grab = () => { d.name = $('#lnName').value.trim(); d.kind = $('#lnKind').value; };
+  const grab = () => {
+    d.name = $('#lnName').value.trim(); d.kind = $('#lnKind').value;
+    const se = document.getElementById('lnSecs');
+    if (se) { const seen = new Set(); d.sections = se.value.split(/[,\n]+/).map(s => s.trim().replace(/\s+/g, ' ').slice(0, 30)).filter(s => s && !seen.has(normSec(s)) && seen.add(normSec(s))).slice(0, 20); }
+  };
   sheet.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.icon) { grab(); d.icon = b.dataset.icon; draw(); return; }
@@ -1697,10 +1739,10 @@ function updatePreview(inp) {
   if (wb && !S.qOwner[id]) { const o = qOwnerOf(id, text); wb.innerHTML = qwhoHtml(o); wb.setAttribute('aria-label', `Who it is for: ${ownerName(o)}. Tap to change`); }
   if (!text.trim()) { delete QA[id]; hl.innerHTML = ''; chips.innerHTML = ''; return; }
   const q = QA[id] || (QA[id] = {});
-  const p = parseQuick(text, q);
+  const listId = quickTarget(id, text); const l = byName(listId);
+  const p = parseQuick(text, { ...q, sections: listSections(l) });
   hl.innerHTML = markHtml(text, p.marks);
   hl.scrollLeft = inp.scrollLeft;
-  const listId = quickTarget(id, text); const l = byName(listId);
   const c = [];
   const x = k => `<button class="qx" data-qx="${k}" data-for="${esc(id)}" aria-label="Remove">✕</button>`;
   if (S.view === 'list') c.push(`<span class="qchip">${esc(listLabel(listId))}</span>`);
@@ -1712,6 +1754,7 @@ function updatePreview(inp) {
   if (p.time && l?.kind !== 'cover') c.push(`<span class="qchip">🕑 ${esc(fmtTime(p.time))}${x('time')}</span>`);
   if (p.priority !== 'normal') c.push(`<span class="qchip">⚑ ${p.priority === 'high' ? 'High' : 'Low'}${x('prio')}</span>`);
   if (p.owner) c.push(`<span class="qchip"><i class="dot" style="background:${ownerColor(p.owner, true)}"></i> For ${esc(ownerName(p.owner))}${x('who')}</span>`);
+  if (p.section) c.push(`<span class="qchip"># ${esc(p.section)}${x('sec')}</span>`);
   chips.innerHTML = c.join('');
 }
 function quickAdd(inputId) {
@@ -1732,13 +1775,13 @@ function quickAdd(inputId) {
     render(); document.getElementById(inputId)?.focus(); return;
   }
   if (inputId === 'recipeIn') { inp.value = ''; openRecipe(newRecipe(text), true); return; }
-  const p = parseQuick(text, QA[inputId] || {});
   const listId = quickTarget(inputId, text) || null;
   const l = byName(listId);
+  const p = parseQuick(text, { ...(QA[inputId] || {}), sections: listSections(l) });
   if (S.view === 'today' && !p.date && l?.kind !== 'longterm') p.date = todayStr();
   if (l?.kind === 'longterm') { p.date = null; p.repeat = null; }
   const owner = p.owner || S.qOwner[inputId] || listOwner(listId);
-  const it = newItem({ listId, title: p.title, date: p.date, time: p.time, priority: p.priority, owner, ...(p.repeat ? { repeat: p.repeat } : {}) });
+  const it = newItem({ listId, title: p.title, date: p.date, time: p.time, priority: p.priority, owner, ...(p.repeat ? { repeat: p.repeat } : {}), ...(p.section ? { section: p.section } : {}) });
   if (l?.kind === 'birthday' || l?.kind === 'feast') it.repeat = { type: 'yearly' };
   if (l?.kind === 'cover') it.time = null;
   saveItem(it);
