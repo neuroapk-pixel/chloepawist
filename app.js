@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.9';
+const APP_VERSION = '1.10';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -302,6 +302,11 @@ function housekeep() {
     saveList({ ...sls[0], name: 'Shopping', icon: '🛒' });
     const st = JSON.parse(JSON.stringify(S.settings || { people: {} })); st.mig18 = true; saveSettings(st);
   }
+  // 1.10: Pav asked for his WCH and his own lists to start new items as his. Once, and only lists with no person set.
+  if (!S.settings?.mig110 && S.lists.size) {
+    for (const l of sortedLists(true)) if (l.kind !== 'shopping' && !('owner' in l) && (/\bwch\b/i.test(l.name) || /^pav'?s?\b/i.test(l.name.trim()))) saveList({ ...l, owner: 'pav' });
+    const st = JSON.parse(JSON.stringify(S.settings || { people: {} })); st.mig110 = true; saveSettings(st);
+  }
   const t = todayStr();
   if (S.housekept === t) return;
   S.housekept = t;
@@ -453,10 +458,15 @@ function toast(msg, undo) {
 }
 function showBanner(msg) { const b = $('#banner'); b.textContent = msg; b.classList.toggle('hidden', !msg); }
 
+// The person a list's new items are for, set in Edit list. Shared when none is set.
+const listOwner = id => { const o = byName(id)?.owner; return o === 'pav' || o === 'chloe' ? o : 'shared'; };
+// Who the quick add bar starts on: the person picked on its button, else the default of the list it adds to.
+const qOwnerOf = (id, text = '') => S.qOwner[id] || listOwner(quickTarget(id, text));
+const qwhoHtml = o => `<i class="dot" style="background:${ownerColor(o, true)}"></i>${esc(ownerName(o))}`;
 function newItem(fields) {
   const l = byName(fields.listId);
   return {
-    id: uid(), title: '', listId: fields.listId, owner: 'shared', date: null, time: null,
+    id: uid(), title: '', listId: fields.listId, owner: listOwner(fields.listId), date: null, time: null,
     repeat: l && (l.kind === 'birthday' || l.kind === 'feast') ? { type: 'yearly' } : null,
     priority: 'normal', notes: '', checklist: [], staple: false, done: false,
     order: Date.now(), createdAt: nowIso(), createdBy: S.me, ...fields,
@@ -624,7 +634,7 @@ function sortByDate(a, b) {
 const prioRank = it => ({ high: 0, normal: 1, low: 2 }[it.priority || 'normal']);
 function quickBar(placeholder, id = 'quickIn', preview = true) {
   if (preview) {
-    const o = S.qOwner[id] || 'shared';
+    const o = qOwnerOf(id);
     return `<div class="quick"><div class="qin"><div class="qhl" id="${id}_hl" aria-hidden="true"></div><input id="${id}" data-qp="1" type="text" placeholder="${esc(placeholder)}" enterkeyhint="done" autocomplete="off"></div><button class="qwho" data-act="qwho" data-for="${id}" aria-label="Who it is for: ${esc(ownerName(o))}. Tap to change"><i class="dot" style="background:${ownerColor(o, true)}"></i>${esc(ownerName(o))}</button><button data-act="quickAdd" data-for="${id}">Add</button></div><div class="qchips" id="${id}_chips"></div>`;
   }
   return `<div class="quick"><input id="${id}" type="text" placeholder="${esc(placeholder)}" enterkeyhint="done" autocomplete="off"><button data-act="quickAdd" data-for="${id}">Add</button></div>`;
@@ -1192,6 +1202,7 @@ function openEditor(it, isNew = false) {
       grab();
       const k = kindOf();
       if (e.target.id === 'edList') {
+        if (isNew && !EQ.noWho && !draft.staple) draft.owner = listOwner(draft.listId);
         if ((k === 'birthday' || k === 'feast')) draft.repeat = { type: 'yearly' };
         if (k === 'longterm') { draft.date = null; draft.repeat = null; }
       }
@@ -1264,6 +1275,7 @@ function openListEditor(l, preset) {
     $('#sheet').innerHTML = `<div class="sheetHead"><h3>${isNew ? 'New list' : 'Edit list'}</h3><button class="iconBtn" data-x="close">✕</button></div>
       <div class="field"><label>Name</label><input type="text" id="lnName" value="${esc(d.name)}" placeholder="List name"></div>
       <div class="field"><label>Icon</label><div class="icons">${LIST_ICONS.map(ic => `<button type="button" data-icon="${ic}" class="${ic === d.icon ? 'on' : ''}">${ic}</button>`).join('')}</div></div>
+      ${d.kind === 'shopping' ? '' : `<div class="field"><label>New items are for</label>${segHtml('lnOwner', [['shared', people().shared.name, ownerColor('shared')], ['pav', people().pav.name, ownerColor('pav')], ['chloe', people().chloe.name, ownerColor('chloe')]], d.owner || 'shared')}<p class="note">You can still change it on each item.</p></div>`}
       <div class="field"><label>Type</label><select id="lnKind">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}" ${k === d.kind ? 'selected' : ''}>${v}</option>`).join('')}</select>
       <p class="note">Cover shifts count your covers. Birthdays and feasts repeat every year. Longer term has no dates.</p></div>
       <div class="btns"><button class="btn" data-x="save">Save</button></div>
@@ -1276,6 +1288,7 @@ function openListEditor(l, preset) {
   sheet.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.icon) { grab(); d.icon = b.dataset.icon; draw(); return; }
+    if (b.closest('[data-seg="lnOwner"]')) { grab(); d.owner = b.dataset.v === 'shared' ? null : b.dataset.v; draw(); return; }
     const x = b.dataset.x;
     if (x === 'close') closeSheet();
     if (x === 'save') {
@@ -1680,6 +1693,8 @@ function updatePreview(inp) {
   const id = inp.id; const text = inp.value;
   const hl = document.getElementById(id + '_hl'); const chips = document.getElementById(id + '_chips');
   if (!hl || !chips) return;
+  const wb = document.querySelector(`[data-act="qwho"][data-for="${id}"]`);
+  if (wb && !S.qOwner[id]) { const o = qOwnerOf(id, text); wb.innerHTML = qwhoHtml(o); wb.setAttribute('aria-label', `Who it is for: ${ownerName(o)}. Tap to change`); }
   if (!text.trim()) { delete QA[id]; hl.innerHTML = ''; chips.innerHTML = ''; return; }
   const q = QA[id] || (QA[id] = {});
   const p = parseQuick(text, q);
@@ -1722,7 +1737,7 @@ function quickAdd(inputId) {
   const l = byName(listId);
   if (S.view === 'today' && !p.date && l?.kind !== 'longterm') p.date = todayStr();
   if (l?.kind === 'longterm') { p.date = null; p.repeat = null; }
-  const owner = p.owner || S.qOwner[inputId] || 'shared';
+  const owner = p.owner || S.qOwner[inputId] || listOwner(listId);
   const it = newItem({ listId, title: p.title, date: p.date, time: p.time, priority: p.priority, owner, ...(p.repeat ? { repeat: p.repeat } : {}) });
   if (l?.kind === 'birthday' || l?.kind === 'feast') it.repeat = { type: 'yearly' };
   if (l?.kind === 'cover') it.time = null;
@@ -1810,9 +1825,9 @@ function bind() {
     if (a === 'pickMe') { S.me = b.dataset.who; LS.set('me', S.me); render(); }
     if (a === 'qwho') {
       const id = b.dataset.for; const order = ['shared', 'pav', 'chloe'];
-      const o = order[(order.indexOf(S.qOwner[id] || 'shared') + 1) % order.length];
+      const o = order[(order.indexOf(qOwnerOf(id, document.getElementById(id)?.value || '')) + 1) % order.length];
       S.qOwner[id] = o;
-      b.innerHTML = `<i class="dot" style="background:${ownerColor(o, true)}"></i>${esc(ownerName(o))}`;
+      b.innerHTML = qwhoHtml(o);
       b.setAttribute('aria-label', `Who it is for: ${ownerName(o)}. Tap to change`);
       document.getElementById(id)?.focus();
     }
