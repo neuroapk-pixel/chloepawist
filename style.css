@@ -248,3 +248,8 @@ h2.sec.overdue { color: var(--danger); }
 .dupRow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); font-size: 15px; }
 .dupRow input { width: 22px; height: 22px; margin-top: 2px; flex: none; }
 .dupRow small { color: var(--ink2); font-size: 13px; }
+
+/* 1.7: one shop per store */
+.storeChips { margin: 10px 0 2px; }
+.storeChips .chip b { background: var(--line); border-radius: 999px; padding: 0 7px; font-size: 12px; }
+.storeChips .chip.on b { background: rgba(255,255,255,0.25); }
