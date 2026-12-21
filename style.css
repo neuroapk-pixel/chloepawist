@@ -215,3 +215,16 @@ h2.sec.overdue { color: var(--danger); }
 .pickRow .onlistTag { color: #2E8B57; }
 .btn[disabled] { opacity: 0.45; }
 .draftTag { font-size: 11px; color: #9A6B00; background: #FBF0D6; border-radius: 6px; padding: 1px 6px; vertical-align: middle; margin-left: 4px; }
+
+/* 1.5: who it's for at quick add, filter note, new marks, recently deleted */
+.quick .qwho { background: var(--card); color: var(--ink); border: 1px solid var(--line); padding: 0 10px; font-size: 14px;
+  display: flex; align-items: center; gap: 6px; white-space: nowrap; max-width: 34%; overflow: hidden; }
+.qhl .mk-who { background: #D5E3C8; }
+.filterNote { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 10px 0 0;
+  padding: 8px 12px; border-radius: 12px; background: var(--ink); color: #fff; font-size: 14px; }
+.filterNote button { border: none; background: rgba(255,255,255,0.18); color: #fff; border-radius: 8px; padding: 8px 12px; font-size: 14px; }
+.newTag { color: var(--ink); border-radius: 6px; padding: 0 6px; font-size: 12px; font-weight: 600; }
+.noticeCard.fresh { background: #E3DAF5; }
+.secBtns { display: flex; gap: 6px; align-items: center; }
+.trashRow { display: flex; align-items: center; gap: 8px; padding-left: 14px; border-bottom: 1px solid var(--line); }
+.trashRow:last-child { border-bottom: none; }

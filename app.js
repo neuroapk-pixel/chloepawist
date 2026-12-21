@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.4';
+const APP_VERSION = '1.5';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -112,7 +112,9 @@ function relDays(s) {
   if (n > 1) return `in ${n} days`;
   return `${-n} days ago`;
 }
-function fmtDDMMYY(s) { if (!s) return ''; const [y, m, d] = s.slice(0, 10).split('-'); return `${d}/${m}/${y.slice(2)}`; }
+// Local calendar day of a stored time. Times are saved in UTC, so slicing them would give yesterday before about 10:30am in Adelaide.
+const localDay = s => !s ? '' : s.length <= 10 ? s : ymd(new Date(s));
+function fmtDDMMYY(s) { if (!s) return ''; const [y, m, d] = localDay(s).split('-'); return `${d}/${m}/${y.slice(2)}`; }
 
 // ---------- state ----------
 const LS = {
@@ -125,6 +127,7 @@ const S = {
   items: new Map(), lists: new Map(), settings: null,
   loaded: new Set(), view: 'today', listId: null, reorder: false, showDone: {},
   demo: !window.CP_CONFIG?.firebase, online: navigator.onLine, housekept: '', recipes: new Map(), shopTab: 'list',
+  trash: [], qOwner: {}, since: null,
 };
 
 function people() {
@@ -159,6 +162,12 @@ class LocalStore {
     localStorage.setItem(this.key(c), JSON.stringify(all));
     this.onData(c, Object.values(all));
   }
+  async patch(c, id, fields) {
+    const all = this.read(c); if (!all[id]) return;
+    all[id] = clean({ ...all[id], ...fields });
+    localStorage.setItem(this.key(c), JSON.stringify(all));
+    this.onData(c, Object.values(all));
+  }
   async del(c, id) {
     const all = this.read(c); delete all[id];
     localStorage.setItem(this.key(c), JSON.stringify(all));
@@ -190,6 +199,11 @@ class FireStore {
     }
   }
   put(c, obj) { return this.fs.setDoc(this.fs.doc(this.db, 'households', this.code, c, obj.id), clean(obj)).catch(e => toast('Not saved: ' + e.message)); }
+  // Writes only the named fields, so a change on one phone leaves the other phone's changes to other fields alone.
+  patch(c, id, fields) {
+    const f = clean(fields);
+    return this.fs.setDoc(this.fs.doc(this.db, 'households', this.code, c, id), f, { mergeFields: Object.keys(f) }).catch(e => toast('Not saved: ' + e.message));
+  }
   del(c, id) { return this.fs.deleteDoc(this.fs.doc(this.db, 'households', this.code, c, id)).catch(e => toast('Not deleted: ' + e.message)); }
 }
 function clean(o) {
@@ -206,13 +220,32 @@ function onData(c, docs, meta) {
   if (c === 'meta') {
     S.settings = docs.find(d => d.id === 'settings') || S.settings;
     S.recipes = new Map(docs.filter(d => d.kind === 'recipe').map(d => [d.id, d]));
+    S.trash = docs.filter(d => d.kind === 'trash').sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''));
   }
   if (meta) pending = meta.hasPendingWrites;
   S.loaded.add(c);
   if (S.loaded.size === COLLS.length) { housekeep(); render(); }
 }
 
-const saveItem = it => { it.updatedAt = nowIso(); S.items.set(it.id, it); return store.put('items', it); };
+const saveItem = it => { it.updatedAt = nowIso(); it.updatedBy = S.me; S.items.set(it.id, it); return store.put('items', it); };
+// Changes only the given fields of an item that already exists.
+const patchItem = (id, fields) => {
+  const cur = S.items.get(id);
+  if (!cur) return;
+  const f = { ...fields, updatedAt: nowIso(), updatedBy: S.me };
+  S.items.set(id, { ...cur, ...f });
+  return store.patch('items', id, f);
+};
+const pick = (o, keys) => Object.fromEntries(keys.map(k => [k, o[k] === undefined ? null : o[k]]));
+// Fields that differ between two versions of an item.
+function diffFields(base, next) {
+  const f = {};
+  for (const k of new Set([...Object.keys(base), ...Object.keys(next)])) {
+    if (k === 'updatedAt' || k === 'updatedBy' || k === 'id') continue;
+    if (JSON.stringify(base[k] ?? null) !== JSON.stringify(next[k] ?? null)) f[k] = next[k] === undefined ? null : next[k];
+  }
+  return f;
+}
 const deleteItem = id => { S.items.delete(id); return store.del('items', id); };
 const saveList = l => { S.lists.set(l.id, l); return store.put('lists', l); };
 const deleteList = id => { S.lists.delete(id); return store.del('lists', id); };
@@ -227,11 +260,14 @@ function housekeep() {
   S.housekept = t;
   for (const it of activeItems()) {
     const l = byName(it.listId);
-    if (!l || !it.date || it.date >= t) continue;
-    if (l.kind === 'cover') saveItem({ ...it, done: true, doneAt: it.date + 'T23:00:00', doneBy: 'auto' });
-    else if (l.kind === 'birthday') saveItem({ ...it, date: nextYearly(it.date, t) });
-    else if (l.kind === 'feast') saveItem({ ...it, lastDate: it.date, date: null, dateNeeded: true });
+    if (!l || !it.date || (it.endDate || it.date) >= t) continue;
+    if (l.kind === 'cover') { const d = parseYmd(it.date); d.setHours(23); patchItem(it.id, { done: true, doneAt: d.toISOString(), doneBy: 'auto' }); }
+    else if (l.kind === 'birthday') patchItem(it.id, { date: nextYearly(it.date, t) });
+    else if (l.kind === 'feast') patchItem(it.id, { lastDate: it.date, lastEnd: it.endDate || null, date: null, endDate: null, dateNeeded: true });
   }
+  // Recently deleted things are kept for 30 days.
+  const cutoff = new Date(Date.now() - 30 * 86400000).toISOString();
+  for (const tr of S.trash) if ((tr.deletedAt || '') < cutoff) store.del('meta', tr.id);
 }
 
 // ---------- quick add parsing ----------
@@ -257,7 +293,7 @@ function futureDate(y, m, d, hadYear) {
 function parseQuick(text, opts = {}) {
   const toks = [...String(text).matchAll(/\S+/g)];
   const words = toks.map(m => m[0]);
-  const out = { date: null, repeat: null, priority: 'normal', time: null, marks: [] };
+  const out = { date: null, repeat: null, priority: 'normal', time: null, owner: null, marks: [] };
   const used = new Set();
   const kindOf = {};
   const take = (kind, ...idx) => { for (const i of idx) { used.add(i); kindOf[i] = kind; } };
@@ -270,6 +306,12 @@ function parseQuick(text, opts = {}) {
     const w = lw(i);
     const nx = lw(i + 1);
     let m;
+    // "@chloe" or "@pav" makes the item that person's.
+    if (!opts.noWho && !out.owner && (m = w.match(/^@([a-z]+)$/))) {
+      const pp = people();
+      const who = ['pav', 'chloe', 'shared'].find(k => k === m[1] || pp[k].name.toLowerCase() === m[1]);
+      if (who) { out.owner = who; take('who', i); continue; }
+    }
     if (!opts.noDate && (!out.date || out.dayWordIdx !== undefined)) {
       const fromDay = out.dayWordIdx !== undefined;
       const takeDate = (...idx) => {
@@ -278,7 +320,7 @@ function parseQuick(text, opts = {}) {
         take('date', ...idx);
       };
       if (!fromDay && ['today', 'tod', 'tdy', 'tonight'].includes(w)) { out.date = t; take('date', i); if (w === 'tonight') used.delete(i); continue; }
-      if (!fromDay && ['tomorrow', 'tmr', 'tmrw', 'tom'].includes(w)) { out.date = addDays(t, 1); take('date', i); continue; }
+      if (!fromDay && ['tomorrow', 'tmr', 'tmrw', 'tmro', 'tomoz'].includes(w)) { out.date = addDays(t, 1); take('date', i); continue; }
       if (!fromDay && w === 'this' && dayWord(nx)) { out.date = upcoming(dayWord(nx)[1]); take('date', i, i + 1); i++; continue; }
       if (!fromDay && w === 'next' && dayWord(nx)) { out.date = addDays(upcoming(dayWord(nx)[1]), 7); take('date', i, i + 1); i++; continue; }
       if (!fromDay && w === 'next' && nx === 'week') { out.date = addDays(upcoming(1), parseYmd(t).getDay() === 1 ? 7 : 0); take('date', i, i + 1); i++; continue; }
@@ -299,7 +341,10 @@ function parseQuick(text, opts = {}) {
         if (s) { out.date = s; takeDate(i, i + 1); if (yr) take('date', i + 2); i += yr ? 2 : 1; continue; }
       }
       const dw = dayWord(w);
-      if (dw && !fromDay) { out.date = upcoming(dw[1]); out.dayWordIdx = i; take('date', i); continue; }
+      // A bare day word ("sun", "sat") only counts at the start or end, or next to a time, so "Buy sun cream" stays as typed.
+      const dayPos = i === 0 || i === words.length - 1 || ['on', 'by', 'due', 'till', 'until', 'before'].includes(lw(i - 1))
+        || /^\d{1,2}(:\d{2})?(am|pm)$/.test(nx) || ['cover', 'covers', 'morning', 'arvo', 'afternoon', 'evening', 'night', 'lunch', 'dinner', 'tonight'].includes(nx);
+      if (dw && !fromDay && dayPos) { out.date = upcoming(dw[1]); out.dayWordIdx = i; take('date', i); continue; }
     }
     if (!opts.noRepeat && !out.repeat) {
       if (w === 'every' || w === 'each') {
@@ -382,39 +427,59 @@ function tick(it) {
     const log = { ...it, id: uid(), done: true, doneAt: nowIso(), doneBy: S.me, logOf: it.id, prevDate: it.date || null,
       repeat: null, checklist: (it.checklist || []).map(c => ({ ...c })) };
     let next;
-    if (l?.kind === 'feast') next = { ...it, lastDate: it.date, date: null, dateNeeded: true };
-    else if (l?.kind === 'birthday' && !it.date) next = { ...it };
-    else next = { ...it, date: nextDue(it.repeat?.type ? it.repeat : { type: 'yearly' }, it.date || todayStr()), checklist: (it.checklist || []).map(c => ({ ...c, done: false })) };
-    saveItem(log); saveItem(next);
-    const msg = l?.kind === 'feast' ? 'Done. It stays for next year' : next.date ? `Done. Next: ${fmtDate(next.date)}` : 'Done. It stays on the list';
-    toast(msg, () => { deleteItem(log.id); saveItem(before); });
+    if (l?.kind === 'feast') next = { lastDate: it.date, lastEnd: it.endDate || null, date: null, endDate: null, dateNeeded: true };
+    else if (l?.kind === 'birthday' && !it.date) next = {};
+    else next = { date: nextDue(it.repeat?.type ? it.repeat : { type: 'yearly' }, it.date || todayStr()), checklist: (it.checklist || []).map(c => ({ ...c, done: false })) };
+    saveItem(log);
+    if (Object.keys(next).length) patchItem(it.id, next);
+    const keys = Object.keys(next);
+    const msg = l?.kind === 'feast' ? 'Done. It stays for next year' : (next.date || it.date) ? `Done. Next: ${fmtDate(next.date || it.date)}` : 'Done. It stays on the list';
+    toast(msg, () => { deleteItem(log.id); if (keys.length) patchItem(it.id, pick(before, keys)); });
   } else {
-    saveItem({ ...it, done: true, doneAt: nowIso(), doneBy: S.me });
-    toast('Done', () => saveItem(before));
+    patchItem(it.id, { done: true, doneAt: nowIso(), doneBy: S.me });
+    toast('Done', () => patchItem(it.id, pick(before, ['done', 'doneAt', 'doneBy'])));
   }
 }
 function untick(it) {
   if (it.logOf) {
     deleteItem(it.id);
     const orig = S.items.get(it.logOf);
+    let keys = [];
     if (orig && !orig.done) {
-      const fix = { ...orig, date: it.prevDate || orig.date };
-      if (orig.dateNeeded) { fix.dateNeeded = false; fix.date = it.prevDate || null; }
-      saveItem(fix);
+      const fix = { date: it.prevDate || orig.date };
+      if (orig.dateNeeded) { fix.dateNeeded = false; fix.date = it.prevDate || null; fix.endDate = it.endDate || null; }
+      keys = Object.keys(fix);
+      patchItem(orig.id, fix);
     }
-    toast('Brought back', () => { saveItem(it); if (orig) saveItem(orig); });
+    toast('Brought back', () => { saveItem(it); if (orig && keys.length) patchItem(orig.id, pick(orig, keys)); });
   } else {
     const before = { ...it };
-    const back = { ...it, done: false, doneAt: null, doneBy: null };
     const l = byName(it.listId);
     // A past cover shift brought back would be marked done again tomorrow, so keep it but note that.
-    saveItem(back);
-    toast(l?.kind === 'cover' && it.date && it.date < todayStr() ? 'Brought back (past covers count as done)' : 'Brought back', () => saveItem(before));
+    patchItem(it.id, { done: false, doneAt: null, doneBy: null });
+    toast(l?.kind === 'cover' && it.date && it.date < todayStr() ? 'Brought back (past covers count as done)' : 'Brought back', () => patchItem(it.id, pick(before, ['done', 'doneAt', 'doneBy'])));
   }
 }
+// Deleted things go to Recently deleted (Settings) for 30 days.
+function toTrash(what, title, data, items) {
+  const plain = v => JSON.parse(JSON.stringify(v));
+  const tr = { id: 't_' + uid(), kind: 'trash', what, title: title || '', data: data ? plain(data) : null, items: plain(items || []), deletedAt: nowIso(), deletedBy: S.me };
+  S.trash.unshift(tr);
+  store.put('meta', tr);
+  return tr;
+}
+function dropTrash(tr) { S.trash = S.trash.filter(x => x.id !== tr.id); store.del('meta', tr.id); }
 function removeItem(it) {
   deleteItem(it.id);
-  toast('Deleted', () => saveItem(it));
+  const tr = toTrash('item', it.title, it);
+  toast('Deleted', () => { saveItem(it); dropTrash(tr); render(); });
+}
+function restoreTrash(tr) {
+  if (tr.what === 'list' && tr.data) saveList(tr.data);
+  if (tr.what === 'recipe' && tr.data) saveRecipe(tr.data);
+  if (tr.what === 'item' && tr.data) saveItem(tr.data);
+  (tr.items || []).forEach(i => saveItem(i));
+  dropTrash(tr);
 }
 
 // ---------- rendering pieces ----------
@@ -432,10 +497,17 @@ function itemRow(it, opts = {}) {
   const t = todayStr();
   if (it.done && !opts.noDoneMeta) {
     const who = it.doneBy === 'auto' ? '' : ` by ${esc(ownerName(it.doneBy))}`;
-    meta.push(`<span>Done ${esc(fmtDate((it.doneAt || '').slice(0, 10), false))}${who}</span>`);
+    meta.push(`<span>Done ${esc(fmtDate(localDay(it.doneAt), false))}${who}</span>`);
     if (it.date && l?.kind === 'cover') meta.push(`<span>${esc(fmtDate(it.date))}</span>`);
     const orig = it.logOf && S.items.get(it.logOf);
     if (orig && !orig.done && orig.date) meta.push(`<span>↻ Next: ${esc(fmtDate(orig.date))}</span>`);
+  } else if (it.date && it.endDate && it.endDate > it.date) {
+    // A feast that runs several days.
+    const n = diffDays(t, it.date);
+    const len = diffDays(it.endDate, it.date) + 1;
+    let label = `${esc(fmtDate(it.date))} to ${esc(fmtDate(it.endDate))}`;
+    if (n >= 0 && it.endDate >= t) meta.push(`<span class="d-today">${label} · day ${n + 1} of ${len}</span>`);
+    else meta.push(`<span class="${dueCls(it.date)}">${label} · ${esc(relDays(it.date))}</span>`);
   } else if (it.date) {
     let label = esc(fmtDate(it.date));
     if (it.time) label += ' ' + esc(fmtTime(it.time));
@@ -453,12 +525,27 @@ function itemRow(it, opts = {}) {
   if (it.notes) meta.push('<span>✎ Note</span>');
   if (it.owner && it.owner !== 'shared' && !it.done) meta.push(`<span><i class="dot" style="background:${ownerColor(it.owner, true)}"></i> ${esc(ownerName(it.owner))}</span>`);
   const right = opts.right || '';
+  const fresh = isFresh(it);
+  if (fresh) meta.unshift(`<span class="newTag" style="background:${ownerColor(fresh)}">New from ${esc(ownerName(fresh))}</span>`);
   return `<div class="item ${it.done ? 'done' : ''}" data-id="${esc(it.id)}">
     <div class="stripe" style="background:${ownerColor(it.owner || 'shared')}"></div>
     <button class="tick ${it.priority === 'high' ? 'hi' : ''}" data-act="${it.done ? 'untick' : 'tick'}" aria-label="${it.done ? 'Untick' : 'Tick off'}"><span></span></button>
     <div class="body" data-act="open"><div class="ttl">${esc(it.title)}</div>${meta.length ? `<div class="meta">${meta.join('')}</div>` : ''}</div>
     ${right}
   </div>`;
+}
+// Added or ticked by the other person since this phone last opened the app. Returns who did it.
+function isFresh(it) {
+  if (!S.since || !S.me) return null;
+  if (it.done) return it.doneBy && it.doneBy !== 'auto' && it.doneBy !== S.me && (it.doneAt || '') > S.since ? it.doneBy : null;
+  return it.createdBy && it.createdBy !== S.me && !it.logOf && (it.createdAt || '') > S.since ? it.createdBy : null;
+}
+const partner = () => (S.me === 'pav' ? 'chloe' : 'pav');
+const inLiveList = i => !byName(i.listId)?.archived;
+// Shown at the top when a person filter is on, so a short list never looks like lost items.
+function filterNote() {
+  if (S.filter === 'all') return '';
+  return `<div class="filterNote"><span>Showing only ${esc(ownerName(S.filter))}'s items</span><button data-act="clearFilter">Show all</button></div>`;
 }
 function daysLabel(days) { return (days || []).slice().sort().map(d => DOW[d]).join(', ') || 'set days'; }
 function card(rows, emptyMsg) {
@@ -470,7 +557,10 @@ function sortByDate(a, b) {
 }
 const prioRank = it => ({ high: 0, normal: 1, low: 2 }[it.priority || 'normal']);
 function quickBar(placeholder, id = 'quickIn', preview = true) {
-  if (preview) return `<div class="quick"><div class="qin"><div class="qhl" id="${id}_hl" aria-hidden="true"></div><input id="${id}" data-qp="1" type="text" placeholder="${esc(placeholder)}" enterkeyhint="done" autocomplete="off"></div><button data-act="quickAdd" data-for="${id}">Add</button></div><div class="qchips" id="${id}_chips"></div>`;
+  if (preview) {
+    const o = S.qOwner[id] || 'shared';
+    return `<div class="quick"><div class="qin"><div class="qhl" id="${id}_hl" aria-hidden="true"></div><input id="${id}" data-qp="1" type="text" placeholder="${esc(placeholder)}" enterkeyhint="done" autocomplete="off"></div><button class="qwho" data-act="qwho" data-for="${id}" aria-label="Who it is for: ${esc(ownerName(o))}. Tap to change"><i class="dot" style="background:${ownerColor(o, true)}"></i>${esc(ownerName(o))}</button><button data-act="quickAdd" data-for="${id}">Add</button></div><div class="qchips" id="${id}_chips"></div>`;
+  }
   return `<div class="quick"><input id="${id}" type="text" placeholder="${esc(placeholder)}" enterkeyhint="done" autocomplete="off"><button data-act="quickAdd" data-for="${id}">Add</button></div>`;
 }
 
@@ -478,31 +568,37 @@ function quickBar(placeholder, id = 'quickIn', preview = true) {
 function viewToday() {
   const t = todayStr();
   const end = addDays(t, 3);
-  const items = activeItems().filter(i => !i.staple && i.date && i.date <= end && matchesFilter(i)).sort(sortByDate);
-  const groups = new Map();
+  const bdayEnd = addDays(t, 7);
+  // Birthdays show a week ahead, everything else 3 days ahead.
+  const items = activeItems().filter(i => !i.staple && i.date && inLiveList(i) && matchesFilter(i)
+    && (i.date <= end || (byName(i.listId)?.kind === 'birthday' && i.date <= bdayEnd))).sort(sortByDate);
+  const groups = new Map([['Overdue', []], ['Today', []]]);
   for (const it of items) {
     let k;
-    if (it.date < t) k = 'Overdue';
+    if (it.date < t && it.endDate && it.endDate >= t) k = 'Today';
+    else if (it.date < t) k = 'Overdue';
     else if (it.date === t) k = 'Today';
     else if (it.date === addDays(t, 1)) k = 'Tomorrow';
     else k = fmtDate(it.date);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(it);
   }
-  let h = quickBar('Add for today, e.g. "Bins tonight" or "Sat cover"');
-  h += `<div class="hint">Add a day or date to plan ahead: "fri", "5 jan", "12/3", "every week". ${defaultListId() ? `It goes to ${esc(byName(defaultListId()).name)} unless you pick another list.` : 'It goes in no list and shows by its date, unless you pick a list.'}</div>`;
-  if (!items.length) h += `<div class="empty">Nothing due today or in the next 3 days.</div>`;
-  for (const [k, arr] of groups) h += sec(k, '', k === 'Overdue' ? 'overdue' : '') + card(arr.map(i => itemRow(i, { showList: true })));
-  const need = activeItems().filter(i => i.dateNeeded);
+  let h = filterNote() + quickBar('Add for today, e.g. "Bins tonight" or "Sat cover"');
+  h += `<div class="hint">Add a day or date to plan ahead: "fri", "5 jan", "12/3", "every week". ${defaultListId() ? `It goes to ${esc(byName(defaultListId()).name)} unless you pick another list.` : 'It goes in no list and shows by its date, unless you pick a list.'} Tap the name button to make it someone's, or type @pav or @chloe.</div>`;
+  const fresh = allItems().filter(i => i.done && isFresh(i));
+  if (fresh.length) h += `<div class="noticeCard fresh"><span>${esc(ownerName(partner()))} ticked off ${fresh.length} thing${fresh.length > 1 ? 's' : ''} since you last looked</span><button data-act="seeDone">See</button></div>`;
+  if (!items.length) h += `<div class="empty">Nothing due today or in the next 3 days${S.filter !== 'all' ? ` for ${esc(ownerName(S.filter))}` : ''}.</div>`;
+  for (const [k, arr] of groups) if (arr.length) h += sec(k, '', k === 'Overdue' ? 'overdue' : '') + card(arr.map(i => itemRow(i, { showList: true })));
+  const need = activeItems().filter(i => i.dateNeeded && inLiveList(i));
   if (need.length) h += `<div class="noticeCard"><span>${need.length} feast${need.length > 1 ? 's need' : ' needs'} next year's date</span><button data-act="goList" data-id="${esc(need[0].listId)}">Open</button></div>`;
   return h;
 }
 function viewUpcoming() {
   const t = todayStr();
   const limit = addDays(t, 400);
-  const items = activeItems().filter(i => !i.staple && i.date && i.date >= t && i.date <= limit && matchesFilter(i)).sort(sortByDate);
-  let h = '';
-  const need = activeItems().filter(i => i.dateNeeded);
+  const items = activeItems().filter(i => !i.staple && i.date && (i.endDate || i.date) >= t && i.date <= limit && inLiveList(i) && matchesFilter(i)).sort(sortByDate);
+  let h = filterNote();
+  const need = activeItems().filter(i => i.dateNeeded && inLiveList(i));
   if (need.length) h += `<div class="noticeCard"><span>${need.length} feast${need.length > 1 ? 's need' : ' needs'} next year's date</span><button data-act="goList" data-id="${esc(need[0].listId)}">Open</button></div>`;
   if (!items.length) return h + '<div class="empty">Nothing with a date coming up.</div>';
   const groups = new Map();
@@ -528,18 +624,18 @@ function viewLists() {
   if (arch.length) h += sec('Archived') + card(arch.map(l => `<button class="listRow" data-act="goList" data-id="${esc(l.id)}"><span class="li">${esc(l.icon || '📋')}</span><span class="ln">${esc(l.name)}</span><span class="lc">archived</span></button>`));
   return h;
 }
-function doneSection(listItems, key) {
+function doneSection(listItems, key, extra = '') {
   const done = listItems.filter(i => i.done).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
   if (!done.length) return '';
   const open = S.showDone[key];
-  let h = sec(`Done (${done.length})`, `<button class="secBtn" data-act="toggleDone" data-key="${esc(key)}">${open ? 'Hide' : 'Show'}</button>`);
+  let h = sec(`Done (${done.length})`, `<span class="secBtns">${extra}<button class="secBtn" data-act="toggleDone" data-key="${esc(key)}">${open ? 'Hide' : 'Show'}</button></span>`);
   if (open) h += card(done.slice(0, 100).map(i => itemRow(i)));
   return h;
 }
 function viewLoose() {
   const all = allItems().filter(i => !byName(i.listId) && !i.staple);
   const act = all.filter(i => !i.done && matchesFilter(i)).sort(sortByDate);
-  let h = `<div class="sheetHead" style="margin-top:8px"><h3>📥 No list</h3></div>`;
+  let h = `<div class="sheetHead" style="margin-top:8px"><h3>📥 No list</h3></div>` + filterNote();
   h += quickBar('Add with no list');
   h += `<div class="hint">Items not in any list. Dated ones also show in Upcoming. Open one to move it to a list.</div>`;
   h += card(act.map(i => itemRow(i)), 'Nothing here.');
@@ -554,7 +650,7 @@ function viewList(id) {
   const t = todayStr();
   const all = allItems().filter(i => i.listId === id);
   const act = all.filter(i => !i.done && matchesFilter(i));
-  let h = `<div class="sheetHead" style="margin-top:8px"><h3>${esc(l.icon || '')} ${esc(l.name)}</h3><button class="secBtn" data-act="editList" data-id="${esc(id)}">Edit list</button></div>`;
+  let h = `<div class="sheetHead" style="margin-top:8px"><h3>${esc(l.icon || '')} ${esc(l.name)}</h3><button class="secBtn" data-act="editList" data-id="${esc(id)}">Edit list</button></div>` + (l.kind === 'shopping' ? '' : filterNote());
   h += quickBar(l.kind === 'cover' ? 'e.g. "Tuez cover 5 jan"' : l.kind === 'birthday' ? 'e.g. "Mum 12 mar"' : l.kind === 'feast' ? 'e.g. "Feast name 6 jan"' : 'Add to ' + l.name);
   if (l.kind === 'cover') {
     const covers = all.filter(i => i.date);
@@ -601,16 +697,18 @@ function viewShop() {
   const l = shopList();
   if (!l) return shopTabs() + `<div class="empty">No shopping list. Make one under Lists with the type Shopping.</div>`;
   const all = allItems().filter(i => i.listId === l.id);
-  const now = all.filter(i => !i.done && !i.staple).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const now = all.filter(i => !i.done && !i.staple).sort((a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0));
   const staples = all.filter(i => i.staple).sort((a, b) => a.title.localeCompare(b.title));
   const onList = new Set(now.map(i => i.title.trim().toLowerCase()));
-  let h = shopTabs() + quickBar('Add to this week\'s shop', 'shopIn');
-  h += sec(`This week's shop (${now.length})`) + card(now.map(i => itemRow(i)), 'Nothing on the list. Tap a regular item below to add it.');
+  let h = shopTabs() + quickBar('Add to the shop. Commas add several', 'shopIn', false);
+  const reord = S.reorder ? `<div class="reord"><button data-act="up" aria-label="Move up">▲</button><button data-act="down" aria-label="Move down">▼</button></div>` : '';
+  h += sec(`This week's shop (${now.length})`, now.length > 1 ? `<button class="secBtn" data-act="toggleReorder">${S.reorder ? 'Finish' : 'Reorder'}</button>` : '');
+  h += card(now.map(i => itemRow(i, { right: reord })), 'Nothing on the list. Tap a regular item below to add it.');
   h += sec('Regular items', `<button class="secBtn" data-act="toggleStapleEdit">${S.stapleEdit ? 'Finish' : 'Edit'}</button>`);
   h += `<div class="card"><div class="staples">${staples.map(s => `<button class="staple ${onList.has(s.title.trim().toLowerCase()) ? 'onlist' : ''}" data-act="${S.stapleEdit ? 'delStaple' : 'addStaple'}" data-id="${esc(s.id)}">${esc(s.title)}${S.stapleEdit ? '<span class="x">×</span>' : ''}</button>`).join('') || '<span class="note">Add the things you buy often. They never get ticked off.</span>'}</div></div>`;
-  h += quickBar('New regular item, e.g. Milk', 'stapleIn');
+  h += quickBar('New regular item, e.g. Milk', 'stapleIn', false);
   h += `<div class="hint">Tap a regular item to put it on this week's shop. Green ones are already on it.</div>`;
-  h += doneSection(all.filter(i => !i.staple), 'shop');
+  h += doneSection(all.filter(i => !i.staple), 'shop', `<button class="secBtn" data-act="clearShopDone">Clear</button>`);
   return h;
 }
 // ---------- recipes ----------
@@ -734,7 +832,8 @@ function openRecipe(r, isNew = false) {
       const keep = S.recipes.get(r.id);
       clearTimeout(timer); sheetOnClose = null;
       deleteRecipe(r.id); closeSheet(); render();
-      toast('Recipe deleted', keep ? () => { saveRecipe(keep); render(); } : null);
+      const tr = keep ? toTrash('recipe', keep.name, keep) : null;
+      toast('Recipe deleted', keep ? () => { saveRecipe(keep); dropTrash(tr); render(); } : null);
     }
   };
 }
@@ -777,16 +876,16 @@ function openAddToShop(r) {
 
 function viewDone() {
   const done = allItems().filter(i => i.done && matchesFilter(i)).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
-  if (!done.length) return '<div class="empty">Ticked items will show here, with who ticked them.</div>';
+  if (!done.length) return filterNote() + '<div class="empty">Ticked items will show here, with who ticked them.</div>';
   const shown = done.slice(0, S.doneLimit || 150);
   const groups = new Map();
   for (const it of shown) {
-    const d = (it.doneAt || '').slice(0, 10);
+    const d = localDay(it.doneAt);
     const k = d === todayStr() ? 'Today' : d === addDays(todayStr(), -1) ? 'Yesterday' : fmtDate(d);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(it);
   }
-  let h = '';
+  let h = filterNote();
   for (const [k, arr] of groups) h += sec(k) + card(arr.map(i => itemRow(i, { showList: true })));
   if (done.length > shown.length) h += `<div style="text-align:center;margin:14px"><button class="btn light" data-act="moreDone">Show more</button></div>`;
   return h;
@@ -877,18 +976,20 @@ function openEditor(it, isNew = false) {
   const ls = sortedLists();
   let draft = JSON.parse(JSON.stringify(it));
   draft.checklist = draft.checklist || [];
+  const base = JSON.parse(JSON.stringify(draft));
   const kindOf = () => byName(draft.listId)?.kind || 'general';
   const draw = () => {
     const k = kindOf();
     const rep = draft.repeat?.type || 'none';
     const html = `<div class="sheetHead"><h3>${isNew ? 'New item' : 'Edit item'}</h3><button class="iconBtn" data-x="close">✕</button></div>
     <div class="field"><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}"></div>
-    <div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>
-    ${draft.staple ? '' : `<div class="field"><label>Belongs to</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
+    ${draft.staple ? '' : `<div class="field"><label>Who it's for</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
+    <div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>
     ${k === 'shopping' ? `<div class="field"><label><input type="checkbox" id="edStaple" ${draft.staple ? 'checked' : ''}> Regular item (never ticked off)</label></div>` : ''}
     ${draft.staple || k === 'longterm' ? '' : `<div class="field"><label>${k === 'feast' ? "This year's date" : 'Date'}</label><div class="row2"><input type="date" id="edDate" value="${esc(draft.date || '')}">${k === 'cover' || k === 'birthday' || k === 'feast' ? '' : `<input type="time" id="edTime" value="${esc(draft.time || '')}">`}</div>
       ${draft.date ? '<button class="linkBtn" data-x="noDate">Remove date</button>' : ''}</div>`}
-    ${k === 'feast' ? '<p class="note">Feasts stay on the list every year. After the day passes it waits for next year\'s date.</p>' : ''}
+    ${k === 'feast' && draft.date ? `<div class="field"><label>Last day, if it runs several days</label><input type="date" id="edEnd" min="${esc(draft.date)}" value="${esc(draft.endDate || '')}"></div>` : ''}
+    ${k === 'feast' ? '<p class="note">Feasts stay on the list every year. After the last day passes it waits for next year\'s date.</p>' : ''}
     ${k === 'birthday' ? `<p class="note">Repeats every year.</p><div class="field"><label>Year of birth (optional, shows the age they turn)</label><input type="number" id="edBirth" inputmode="numeric" value="${esc(draft.birthYear || '')}" placeholder="e.g. 1990"></div>` : ''}
     ${draft.staple || k === 'birthday' || k === 'feast' || k === 'longterm' ? '' : `<div class="field"><label>Repeat</label><select id="edRepeat">${Object.entries(REPEATS).map(([v, l]) => `<option value="${v}" ${v === rep ? 'selected' : ''}>${l}</option>`).join('')}</select>
       ${rep === 'weekdays' ? `<div class="days">${DOW.map((d, i) => `<button type="button" data-day="${i}" class="${(draft.repeat.days || []).includes(i) ? 'on' : ''}">${d}</button>`).join('')}</div>` : ''}</div>`}
@@ -908,6 +1009,8 @@ function openEditor(it, isNew = false) {
     if (v('edList')) draft.listId = v('edList').value || null;
     if (v('edDate')) draft.date = v('edDate').value || null;
     if (v('edTime')) draft.time = v('edTime').value || null;
+    if (v('edEnd')) draft.endDate = v('edEnd').value || null;
+    if (!draft.date || (draft.endDate && draft.endDate <= draft.date)) draft.endDate = null;
     if (v('edNotes')) draft.notes = v('edNotes').value;
     if (v('edBirth')) draft.birthYear = v('edBirth').value ? +v('edBirth').value : null;
     if (v('edStaple')) draft.staple = v('edStaple').checked;
@@ -944,23 +1047,33 @@ function openEditor(it, isNew = false) {
     if (b.dataset.clrm !== undefined) { grab(); draft.checklist.splice(+b.dataset.clrm, 1); draw(); return; }
     const x = b.dataset.x;
     if (x === 'close') closeSheet();
-    if (x === 'noDate') { grab(); draft.date = null; draft.time = null; draw(); }
+    if (x === 'noDate') { grab(); draft.date = null; draft.time = null; draft.endDate = null; draw(); }
     if (x === 'clAdd') { grab(); const t = $('#clNew').value.trim(); if (t) draft.checklist.push({ id: uid(6), text: t, done: false }); draw(); setTimeout(() => $('#clNew')?.focus(), 30); }
-    if (x === 'save') {
-      grab();
-      const t = $('#clNew')?.value.trim(); if (t) draft.checklist.push({ id: uid(6), text: t, done: false });
-      if (!draft.title.trim()) { toast('Give it a title first'); return; }
-      draft.title = draft.title.trim();
-      const k = kindOf();
-      if (k === 'birthday' || k === 'feast') draft.repeat = { type: 'yearly' };
-      if (draft.staple) { draft.date = null; draft.repeat = null; draft.owner = 'shared'; }
-      if (draft.date) draft.dateNeeded = false;
-      saveItem(draft); closeSheet(); toast(isNew ? 'Added' : 'Saved');
+    if (x === 'save') { if (commit()) { closeSheet(); toast(isNew ? 'Added' : 'Saved'); } }
+    if (x === 'delete') { closeSheet(); removeItem(S.items.get(it.id) || it); }
+    // Keep anything changed in the sheet, then tick.
+    if (x === 'tick' || x === 'untick') {
+      if (!commit()) return;
+      closeSheet();
+      const cur = S.items.get(it.id) || it;
+      x === 'tick' ? tick(cur) : untick(cur);
     }
-    if (x === 'delete') { closeSheet(); removeItem(it); }
-    if (x === 'tick') { closeSheet(); tick(S.items.get(it.id) || it); }
-    if (x === 'untick') { closeSheet(); untick(S.items.get(it.id) || it); }
   };
+  // Saves the sheet. An existing item only gets the fields changed here, so the other phone's changes to it stay.
+  function commit() {
+    grab();
+    const t = $('#clNew')?.value.trim(); if (t) draft.checklist.push({ id: uid(6), text: t, done: false });
+    if (!draft.title.trim()) { toast('Give it a title first'); return false; }
+    draft.title = draft.title.trim();
+    const k = kindOf();
+    if (k === 'birthday' || k === 'feast') draft.repeat = { type: 'yearly' };
+    if (k !== 'feast') draft.endDate = null;
+    if (draft.staple) { draft.date = null; draft.repeat = null; draft.owner = 'shared'; }
+    if (draft.date) draft.dateNeeded = false;
+    if (isNew || !S.items.get(it.id)) saveItem(draft);
+    else { const f = diffFields(base, draft); if (Object.keys(f).length) patchItem(it.id, f); }
+    return true;
+  }
   sheet.onkeydown = e => {
     if (e.key === 'Enter' && e.target.id === 'clNew') { e.preventDefault(); sheet.querySelector('[data-x="clAdd"]').click(); }
   };
@@ -1000,7 +1113,8 @@ function openListEditor(l) {
       const its = allItems().filter(i => i.listId === d.id);
       if (!confirm(`Delete "${d.name}"${its.length ? ` and its ${its.length} items` : ''}?`)) return;
       its.forEach(i => deleteItem(i.id)); deleteList(d.id); closeSheet(); S.view = 'lists'; render();
-      toast('List deleted', () => { saveList(d); its.forEach(i => saveItem(i)); });
+      const tr = toTrash('list', d.name, l || d, its);
+      toast('List deleted', () => { saveList(l || d); its.forEach(i => saveItem(i)); dropTrash(tr); render(); });
     }
   };
 }
@@ -1041,6 +1155,7 @@ function openSettings() {
     <div class="setCard"><h4>Backup and import</h4>
       <div class="btns"><button class="btn light" data-x="excel">Download Excel backup</button></div>
       <div class="btns"><button class="btn light" data-x="import">Import from Todoist</button></div>
+      <div class="btns"><button class="btn light" data-x="trash">Recently deleted (${S.trash.length})</button></div>
       <p class="note" style="margin-top:8px">In Todoist on a computer, open a project, click the three dots, choose Export as a template, then Export as a file. Import that CSV file here.</p></div>
     <p class="note" style="text-align:center">ChloePawist ${APP_VERSION}${S.demo ? ' · demo mode' : ''}</p>`;
   };
@@ -1059,6 +1174,7 @@ function openSettings() {
     if (x === 'share') shareInvite();
     if (x === 'excel') exportExcel();
     if (x === 'import') openImport();
+    if (x === 'trash') openTrash();
   };
   sheet.onchange = e => {
     if (e.target.id === 'setDefList') {
@@ -1072,6 +1188,23 @@ function openSettings() {
       st.people = st.people || {}; st.people[k] = { ...people()[k], ...(st.people[k] || {}), name: e.target.value.trim() || people()[k].name };
       saveSettings(st); render();
     }
+  };
+}
+function openTrash() {
+  const label = tr => tr.what === 'list' ? `List: ${tr.title} (${(tr.items || []).length} items)` : tr.what === 'recipe' ? `Recipe: ${tr.title}` : tr.title;
+  const draw = () => {
+    $('#sheet').innerHTML = `<div class="sheetHead"><h3>Recently deleted</h3><button class="iconBtn" data-x="close">✕</button></div>
+      <p class="note">Things deleted on either phone in the last 30 days. Restore puts them back where they were.</p>
+      ${S.trash.length ? `<div class="card">${S.trash.map(tr => `<div class="trashRow"><div class="body"><div class="ttl">${esc(label(tr))}</div><div class="meta"><span>Deleted ${esc(fmtDate(localDay(tr.deletedAt), false))}${tr.deletedBy ? ' by ' + esc(ownerName(tr.deletedBy)) : ''}</span></div></div><button class="rowBtn" data-x="restore" data-id="${esc(tr.id)}">Restore</button></div>`).join('')}</div>` : '<div class="empty">Nothing deleted in the last 30 days.</div>'}
+      <div class="btns"><button class="btn light" data-x="back">Back to settings</button></div>`;
+  };
+  openSheet('', draw);
+  $('#sheet').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const x = b.dataset.x;
+    if (x === 'close') closeSheet();
+    if (x === 'back') openSettings();
+    if (x === 'restore') { const tr = S.trash.find(z => z.id === b.dataset.id); if (tr) { restoreTrash(tr); toast('Restored'); draw(); render(); } }
   };
 }
 function inviteLink() { return `${location.origin}${location.pathname}#join=${S.code}`; }
@@ -1094,7 +1227,7 @@ async function exportExcel() {
   const X = window.XLSX;
   const wb = X.utils.book_new();
   const rowOf = i => ({
-    Item: i.title, 'Belongs to': ownerName(i.owner || 'shared'), Date: fmtDDMMYY(i.date), Time: i.time ? fmtTime(i.time) : '',
+    Item: i.title, 'Belongs to': ownerName(i.owner || 'shared'), Date: fmtDDMMYY(i.date) + (i.endDate ? ' to ' + fmtDDMMYY(i.endDate) : ''), Time: i.time ? fmtTime(i.time) : '',
     Repeat: i.repeat?.type && i.repeat.type !== 'none' ? REPEATS[i.repeat.type] : '', Priority: i.priority === 'normal' ? '' : (i.priority || ''),
     Status: i.staple ? 'Regular item' : i.done ? 'Done' : i.dateNeeded ? 'Date needed' : 'To do',
     'Done on': fmtDDMMYY(i.doneAt), 'Done by': i.done && i.doneBy && i.doneBy !== 'auto' ? ownerName(i.doneBy) : '',
@@ -1268,8 +1401,13 @@ function quickTarget(inputId, text) {
   if (S.view === 'list' && byName(S.listId)) return S.listId;
   const q = QA[inputId];
   if (q && 'list' in q) return q.list && byName(q.list) ? q.list : null;
-  if (/\bcovers?\b/i.test(text)) { const c = sortedLists().find(l => l.kind === 'cover'); if (c) return c.id; }
+  if (isCoverText(text)) { const c = sortedLists().find(l => l.kind === 'cover'); if (c) return c.id; }
   return defaultListId();
+}
+// "Sat cover" is a cover shift; "cover letter" or "book cover" is not.
+function isCoverText(text) {
+  return /\bcovers?\b/i.test(text) && !/\bcover\s+(letters?|up|page|photo|art|song|version|charge|sheet|note)\b/i.test(text)
+    && !/\b(book|bed|seat|pillow|car|phone|cushion|duvet|ground|insurance|table|bbq)\s+covers?\b/i.test(text);
 }
 function updatePreview(inp) {
   const id = inp.id; const text = inp.value;
@@ -1298,6 +1436,7 @@ function updatePreview(inp) {
   if (p.repeat && !noDates) c.push(`<span class="qchip">↻ ${esc(p.repeat.type === 'weekdays' ? 'Every ' + daysLabel(p.repeat.days) : REPEATS[p.repeat.type])}${x('repeat')}</span>`);
   if (p.time && l?.kind !== 'cover') c.push(`<span class="qchip">🕑 ${esc(fmtTime(p.time))}${x('time')}</span>`);
   if (p.priority !== 'normal') c.push(`<span class="qchip">⚑ ${p.priority === 'high' ? 'High' : 'Low'}${x('prio')}</span>`);
+  if (p.owner) c.push(`<span class="qchip"><i class="dot" style="background:${ownerColor(p.owner, true)}"></i> For ${esc(ownerName(p.owner))}${x('who')}</span>`);
   chips.innerHTML = c.join('');
 }
 function quickAdd(inputId) {
@@ -1305,15 +1444,16 @@ function quickAdd(inputId) {
   const text = inp?.value.trim();
   if (!text) return;
   const sl = shopList();
-  if (inputId === 'stapleIn') {
+  if (inputId === 'stapleIn' || inputId === 'shopIn') {
     if (!sl) return;
-    saveItem(newItem({ listId: sl.id, title: text, staple: true }));
-    inp.value = ''; toast('Regular item added'); render(); return;
-  }
-  if (inputId === 'shopIn') {
-    if (!sl) return;
-    saveItem(newItem({ listId: sl.id, title: text }));
-    inp.value = ''; render(); return;
+    // "milk, eggs, bread" adds three.
+    const parts = text.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
+    const staple = inputId === 'stapleIn';
+    parts.forEach((t, k) => saveItem(newItem({ listId: sl.id, title: t, staple, order: Date.now() + k })));
+    inp.value = '';
+    if (staple) toast(parts.length > 1 ? `${parts.length} regular items added` : 'Regular item added');
+    else if (parts.length > 1) toast(`Added ${parts.length} to the shop`);
+    render(); document.getElementById(inputId)?.focus(); return;
   }
   if (inputId === 'recipeIn') { inp.value = ''; openRecipe(newRecipe(text), true); return; }
   const p = parseQuick(text, QA[inputId] || {});
@@ -1321,12 +1461,13 @@ function quickAdd(inputId) {
   const l = byName(listId);
   if (S.view === 'today' && !p.date && l?.kind !== 'longterm') p.date = todayStr();
   if (l?.kind === 'longterm') { p.date = null; p.repeat = null; }
-  const it = newItem({ listId, title: p.title, date: p.date, time: p.time, priority: p.priority, ...(p.repeat ? { repeat: p.repeat } : {}) });
+  const owner = p.owner || S.qOwner[inputId] || 'shared';
+  const it = newItem({ listId, title: p.title, date: p.date, time: p.time, priority: p.priority, owner, ...(p.repeat ? { repeat: p.repeat } : {}) });
   if (l?.kind === 'birthday' || l?.kind === 'feast') it.repeat = { type: 'yearly' };
   if (l?.kind === 'cover') it.time = null;
   saveItem(it);
-  inp.value = ''; delete QA[inputId];
-  toast(`Added${l ? ' to ' + l.name : ''}${it.date ? ' for ' + fmtDate(it.date) : ''}`);
+  inp.value = ''; delete QA[inputId]; delete S.qOwner[inputId];
+  toast(`Added${owner !== 'shared' ? ' for ' + ownerName(owner) : ''}${l ? ' to ' + l.name : ''}${it.date ? ', ' + fmtDate(it.date) : ''}`);
   render();
   document.getElementById(inputId)?.focus();
 }
@@ -1343,12 +1484,12 @@ function handleItemClick(e, inSheet = false) {
   return true;
 }
 function moveItem(it, dir) {
-  const arr = activeItems().filter(i => i.listId === it.listId).sort((a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0));
+  const arr = activeItems().filter(i => i.listId === it.listId && !i.staple).sort((a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0));
   const i = arr.findIndex(z => z.id === it.id); const j = dir === 'up' ? i - 1 : i + 1;
   if (j < 0 || j >= arr.length) return;
   if (prioRank(arr[i]) !== prioRank(arr[j])) { toast('Change its priority to move it past that one'); return; }
   const a = arr[i].order ?? 0; const b = arr[j].order ?? 0;
-  saveItem({ ...arr[i], order: b }); saveItem({ ...arr[j], order: a === b ? a + (dir === 'up' ? 1 : -1) : a });
+  patchItem(arr[i].id, { order: b }); patchItem(arr[j].id, { order: a === b ? a + (dir === 'up' ? 1 : -1) : a });
   render();
 }
 function navTo(view, listId) {
@@ -1400,6 +1541,25 @@ function bind() {
       location.replace(`${location.pathname}#join=${m[1]}`); location.reload();
     }
     if (a === 'pickMe') { S.me = b.dataset.who; LS.set('me', S.me); render(); }
+    if (a === 'qwho') {
+      const id = b.dataset.for; const order = ['shared', 'pav', 'chloe'];
+      const o = order[(order.indexOf(S.qOwner[id] || 'shared') + 1) % order.length];
+      S.qOwner[id] = o;
+      b.innerHTML = `<i class="dot" style="background:${ownerColor(o, true)}"></i>${esc(ownerName(o))}`;
+      b.setAttribute('aria-label', `Who it is for: ${ownerName(o)}. Tap to change`);
+      document.getElementById(id)?.focus();
+    }
+    if (a === 'clearFilter') { S.filter = 'all'; LS.set('filter', 'all'); render(); }
+    if (a === 'seeDone') navTo('done');
+    if (a === 'clearShopDone') {
+      const sl = shopList(); if (!sl) return;
+      const its = allItems().filter(i => i.listId === sl.id && i.done && !i.staple);
+      if (!its.length) return;
+      its.forEach(i => deleteItem(i.id));
+      const tr = toTrash('items', `${its.length} ticked shop item${its.length > 1 ? 's' : ''}`, null, its);
+      render();
+      toast(`Cleared ${its.length}`, () => { its.forEach(i => saveItem(i)); dropTrash(tr); render(); });
+    }
   };
   $('#main').onkeydown = e => {
     if (e.key === 'Enter' && e.target.matches('.quick input')) { e.preventDefault(); quickAdd(e.target.id); }
@@ -1430,9 +1590,11 @@ function bind() {
   });
   window.addEventListener('online', () => { S.online = true; render(); });
   window.addEventListener('offline', () => { S.online = false; render(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.loaded.size === COLLS.length) { housekeep(); render(); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { markSeen(); if (S.loaded.size === COLLS.length) { housekeep(); render(); } } });
 }
 
+// "New" marks show what the other person did since this phone last opened the app.
+function markSeen() { S.since = LS.get('seen'); LS.set('seen', nowIso()); }
 async function startNew() {
   S.code = uid(24);
   LS.set('code', S.code);
@@ -1456,6 +1618,7 @@ async function init() {
     LS.set('code', m[1]);
   }
   S.code = LS.get('code');
+  markSeen();
   bind();
   // Keep the household code in the address, so an iPhone home-screen icon added from Safari still knows the household.
   history.replaceState({ base: true }, '', S.code ? `${location.pathname}#join=${S.code}` : location.pathname);
