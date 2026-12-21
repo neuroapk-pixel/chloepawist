@@ -256,3 +256,9 @@ h2.sec.overdue { color: var(--danger); }
 .storeHead { font-size: 13px; font-weight: 600; color: var(--ink2); margin: 12px 4px 6px; }
 .staplesCard .stapleHead { font-size: 13px; font-weight: 600; color: var(--ink2); padding: 12px 12px 0; }
 .staplesCard .stapleHead + .staples { padding-top: 8px; }
+
+/* 1.9: the item sheet's title box reads dates like quick add */
+.field .edq { position: relative; background: var(--card); border-radius: 12px; }
+.field .edq input[type=text] { position: relative; z-index: 1; background: transparent; font-size: 16px; line-height: 20px; }
+.field .edq .qhl { padding: 12px 13px; }
+.field .edq + .qchips { margin-top: 8px; }

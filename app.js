@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.8';
+const APP_VERSION = '1.9';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -1099,7 +1099,7 @@ function openEditor(it, isNew = false) {
     const k = kindOf();
     const rep = draft.repeat?.type || 'none';
     const html = `<div class="sheetHead"><h3>${isNew ? 'New item' : 'Edit item'}</h3><button class="iconBtn" data-x="close">✕</button></div>
-    <div class="field"><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}"></div>
+    <div class="field"><div class="edq"><div class="qhl" id="edTitle_hl" aria-hidden="true"></div><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}" autocomplete="off"></div><div class="qchips" id="edTitle_chips"></div></div>
     ${draft.staple ? '' : `<div class="field"><label>Who it's for</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
     ${k === 'shopping' ? `<div class="field"><label>Store (optional)</label><select id="edStore"><option value="" ${itemStore(draft) ? '' : 'selected'}>Any store</option>${storeNames().map(n => `<option value="${esc(n)}" ${normStore(n) === normStore(itemStore(draft)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new">New store…</option></select></div>` : `<div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>`}
     ${k === 'shopping' ? `<div class="field"><label><input type="checkbox" id="edStaple" ${draft.staple ? 'checked' : ''}> Regular item (never ticked off)</label></div>` : ''}
@@ -1119,8 +1119,45 @@ function openEditor(it, isNew = false) {
     ${isNew ? '' : `<div class="btns">${draft.staple ? '' : `<button class="btn light" data-x="${draft.done ? 'untick' : 'tick'}">${draft.done ? 'Untick' : 'Tick off'}</button>`}<button class="btn danger" data-x="delete">Delete</button></div>`}
     ${!isNew && draft.createdBy ? `<p class="note" style="margin-top:12px">Added by ${esc(ownerName(draft.createdBy))}${draft.createdAt ? ' on ' + esc(fmtDDMMYY(draft.createdAt)) : ''}.</p>` : ''}`;
     $('#sheet').innerHTML = html;
+    if (touched) readTitle();
     if (isNew && !draft.title) setTimeout(() => $('#edTitle')?.focus(), 50);
   };
+  // The title box reads dates, times, repeats, priority and @names as you type, like quick add.
+  // It only starts once the title is typed in, so opening an item never changes it.
+  const EQ = {}; let touched = false;
+  const kept = { date: draft.date, time: draft.time };
+  const auto = { date: false, time: false };
+  const reads = () => touched && !draft.staple && kindOf() !== 'shopping';
+  function setField(f, val) {
+    draft[f] = val;
+    const el = document.getElementById(f === 'date' ? 'edDate' : 'edTime'); if (el) el.value = val || '';
+  }
+  function readTitle() {
+    const inp = document.getElementById('edTitle');
+    const hl = document.getElementById('edTitle_hl'); const chips = document.getElementById('edTitle_chips');
+    const text = inp ? inp.value : '';
+    let p = null;
+    if (inp && reads() && text.trim()) {
+      const k = kindOf(); const yearly = k === 'birthday' || k === 'feast';
+      p = parseQuick(text, { ...EQ, noDate: EQ.noDate || k === 'longterm', noTime: EQ.noTime || yearly || k === 'cover' || k === 'longterm', noRepeat: EQ.noRepeat || yearly || k === 'longterm' });
+    }
+    for (const f of ['date', 'time']) {
+      if (p && p[f]) { if (!auto[f]) kept[f] = draft[f]; auto[f] = true; setField(f, p[f]); if (f === 'date') draft.dateNeeded = false; }
+      else if (auto[f]) { auto[f] = false; setField(f, kept[f]); }
+    }
+    if (hl) { hl.innerHTML = p ? markHtml(text, p.marks) : ''; hl.scrollLeft = inp.scrollLeft; }
+    if (chips) {
+      const x = k => `<button class="qx" data-eqx="${k}" aria-label="Remove">✕</button>`;
+      const c = [];
+      if (p?.date) c.push(`<span class="qchip ${dueCls(p.date)}">📅 ${esc(fmtDate(p.date))}${x('date')}</span>`);
+      if (p?.time) c.push(`<span class="qchip">🕑 ${esc(fmtTime(p.time))}${x('time')}</span>`);
+      if (p?.repeat) c.push(`<span class="qchip">↻ ${esc(p.repeat.type === 'weekdays' ? 'Every ' + daysLabel(p.repeat.days) : repName(p.repeat))}${x('repeat')}</span>`);
+      if (p && p.priority !== 'normal') c.push(`<span class="qchip">⚑ ${p.priority === 'high' ? 'High' : 'Low'}${x('prio')}</span>`);
+      if (p?.owner) c.push(`<span class="qchip"><i class="dot" style="background:${ownerColor(p.owner, true)}"></i> For ${esc(ownerName(p.owner))}${x('who')}</span>`);
+      chips.innerHTML = c.join('');
+    }
+    return p;
+  }
   const grab = () => {
     const v = id => document.getElementById(id);
     if (v('edTitle')) draft.title = v('edTitle').value;
@@ -1144,7 +1181,12 @@ function openEditor(it, isNew = false) {
   };
   openSheet('', () => draw());
   const sheet = $('#sheet');
+  sheet.oninput = e => { if (e.target.id === 'edTitle') { touched = true; readTitle(); } };
+  sheet.addEventListener('scroll', e => { if (e.target.id === 'edTitle') { const hl = document.getElementById('edTitle_hl'); if (hl) hl.scrollLeft = e.target.scrollLeft; } }, true);
   sheet.onchange = e => {
+    if (e.target.id === 'edDate') { EQ.noDate = true; auto.date = false; }
+    if (e.target.id === 'edTime') { EQ.noTime = true; auto.time = false; }
+    if (e.target.id === 'edRepeat') EQ.noRepeat = true;
     if (e.target.id === 'edStore' && e.target.value === '__new') { grab(); const n = askStore(); if (n) draft.store = n; draw(); return; }
     if (['edList', 'edRepeat', 'edStaple', 'edDate'].includes(e.target.id)) {
       grab();
@@ -1160,7 +1202,8 @@ function openEditor(it, isNew = false) {
   sheet.onclick = e => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.closest('[data-seg]')) { grab(); draft[b.closest('[data-seg]').dataset.seg] = b.dataset.v; draw(); return; }
+    if (b.dataset.eqx) { const k = b.dataset.eqx; EQ['no' + k[0].toUpperCase() + k.slice(1)] = true; readTitle(); $('#edTitle')?.focus(); return; }
+    if (b.closest('[data-seg]')) { const sg = b.closest('[data-seg]').dataset.seg; if (sg === 'owner') EQ.noWho = true; if (sg === 'priority') EQ.noPrio = true; grab(); draft[sg] = b.dataset.v; draw(); return; }
     if (b.dataset.day !== undefined) {
       grab(); const d = +b.dataset.day; const days = new Set(draft.repeat?.days || []);
       days.has(d) ? days.delete(d) : days.add(d); draft.repeat = { type: 'weekdays', days: [...days].sort() }; draw(); return;
@@ -1168,7 +1211,7 @@ function openEditor(it, isNew = false) {
     if (b.dataset.clrm !== undefined) { grab(); draft.checklist.splice(+b.dataset.clrm, 1); draw(); return; }
     const x = b.dataset.x;
     if (x === 'close') closeSheet();
-    if (x === 'noDate') { grab(); draft.date = null; draft.time = null; draft.endDate = null; draw(); }
+    if (x === 'noDate') { grab(); EQ.noDate = true; auto.date = false; draft.date = null; draft.time = null; draft.endDate = null; draw(); }
     if (x === 'clAdd') { grab(); const t = $('#clNew').value.trim(); if (t) draft.checklist.push({ id: uid(6), text: t, done: false }); draw(); setTimeout(() => $('#clNew')?.focus(), 30); }
     if (x === 'save') { if (commit()) { closeSheet(); toast(isNew ? 'Added' : 'Saved'); } }
     if (x === 'delete') { closeSheet(); removeItem(S.items.get(it.id) || it); }
@@ -1183,6 +1226,13 @@ function openEditor(it, isNew = false) {
   // Saves the sheet. An existing item only gets the fields changed here, so the other phone's changes to it stay.
   function commit() {
     grab();
+    const pq = readTitle();
+    if (pq) {
+      draft.title = pq.title;
+      if (pq.repeat) draft.repeat = pq.repeat;
+      if (pq.priority !== 'normal') draft.priority = pq.priority;
+      if (pq.owner) draft.owner = pq.owner;
+    }
     const t = $('#clNew')?.value.trim(); if (t) draft.checklist.push({ id: uid(6), text: t, done: false });
     if (!draft.title.trim()) { toast('Give it a title first'); return false; }
     draft.title = draft.title.trim();
@@ -1615,6 +1665,17 @@ function isCoverText(text) {
   return /\bcovers?\b/i.test(text) && !/\bcover\s+(letters?|up|page|photo|art|song|version|charge|sheet|note)\b/i.test(text)
     && !/\b(book|bed|seat|pillow|car|phone|cushion|duvet|ground|insurance|table|bbq)\s+covers?\b/i.test(text);
 }
+// The typed text with the words that were read shaded by kind.
+function markHtml(text, marks0) {
+  let h = ''; let pos = 0;
+  const marks = [];
+  for (const m of [...marks0].sort((a, b) => a.s - b.s)) {
+    const last = marks[marks.length - 1];
+    if (last && last.kind === m.kind && !text.slice(last.e, m.s).trim()) last.e = m.e; else marks.push({ ...m });
+  }
+  for (const m of marks) { h += esc(text.slice(pos, m.s)) + `<mark class="mk-${m.kind}">${esc(text.slice(m.s, m.e))}</mark>`; pos = m.e; }
+  return h + esc(text.slice(pos)) + ' ';
+}
 function updatePreview(inp) {
   const id = inp.id; const text = inp.value;
   const hl = document.getElementById(id + '_hl'); const chips = document.getElementById(id + '_chips');
@@ -1622,14 +1683,7 @@ function updatePreview(inp) {
   if (!text.trim()) { delete QA[id]; hl.innerHTML = ''; chips.innerHTML = ''; return; }
   const q = QA[id] || (QA[id] = {});
   const p = parseQuick(text, q);
-  let h = ''; let pos = 0;
-  const marks = [];
-  for (const m of [...p.marks].sort((a, b) => a.s - b.s)) {
-    const last = marks[marks.length - 1];
-    if (last && last.kind === m.kind && !text.slice(last.e, m.s).trim()) last.e = m.e; else marks.push({ ...m });
-  }
-  for (const m of marks) { h += esc(text.slice(pos, m.s)) + `<mark class="mk-${m.kind}">${esc(text.slice(m.s, m.e))}</mark>`; pos = m.e; }
-  hl.innerHTML = h + esc(text.slice(pos)) + ' ';
+  hl.innerHTML = markHtml(text, p.marks);
   hl.scrollLeft = inp.scrollLeft;
   const listId = quickTarget(id, text); const l = byName(listId);
   const c = [];
@@ -1844,7 +1898,19 @@ async function init() {
   history.replaceState({ base: true }, '', S.code ? `${location.pathname}#join=${S.code}` : location.pathname);
   if (S.code) { render(); await connect(); }
   render();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // Look for a new version each time the app comes back on screen, and switch to it straight away
+    // (or once the open sheet is closed and the app is put away, so nothing typed is lost).
+    const sw = navigator.serviceWorker; const hadOne = !!sw.controller; let reloading = false;
+    const reloadNow = () => { if (!reloading) { reloading = true; location.reload(); } };
+    sw.addEventListener('controllerchange', () => { if (!hadOne) return; if ($('#sheetWrap').classList.contains('hidden')) reloadNow(); else S.reloadWanted = true; });
+    sw.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) reg.update().catch(() => {});
+        else if (S.reloadWanted) reloadNow();
+      });
+    }).catch(() => {});
+  }
 }
 window.__cp = { S, parseQuick, parseTodoistDate, todoistRows, nextDate, nextYearly, quickTarget, defaultListId, dueCls, tick, QA };
 init();

@@ -1,4 +1,4 @@
-const CACHE = 'cp-v12';
+const CACHE = 'cp-v13';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon.png'];
 self.addEventListener('install', e => {
@@ -15,7 +15,8 @@ self.addEventListener('fetch', e => {
   if (url.hostname.endsWith('googleapis.com') || url.hostname.endsWith('firebaseio.com')) return;
   if (url.origin === location.origin) {
     // Network first so updates arrive straight away, cache when offline.
-    e.respondWith(fetch(req).then(res => {
+    // Ask the server each time rather than the browser's own cache, so a new version is never missed.
+    e.respondWith(fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' })).then(res => {
       const copy = res.clone();
       caches.open(CACHE).then(c => c.put(req, copy));
       return res;
