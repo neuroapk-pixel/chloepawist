@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.11';
+const APP_VERSION = '1.12';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -129,7 +129,7 @@ const LS = {
 const S = {
   code: null, me: LS.get('me'), filter: LS.get('filter') || 'all',
   items: new Map(), lists: new Map(), settings: null,
-  loaded: new Set(), view: 'today', listId: null, reorder: false, showDone: {},
+  loaded: new Set(), view: 'today', listId: null, reorder: false, listEdit: false, dragging: false, showDone: {},
   demo: !window.CP_CONFIG?.firebase, online: navigator.onLine, housekept: '', recipes: new Map(), shopTab: 'list', addStore: LS.get('addStore') || '',
   trash: [], qOwner: {}, since: null,
 };
@@ -705,7 +705,52 @@ function viewUpcoming() {
   for (const [k, arr] of groups) h += sec(k) + card(arr.map(i => itemRow(i, { showList: true, rel: true })));
   return h;
 }
+// Your own order of lists. Saved in each list's order field, so both phones show the same order.
+function saveListOrder(ids) {
+  const first = ids.map(byName).filter(Boolean);
+  const rest = sortedLists(true).filter(l => !ids.includes(l.id));
+  [...first, ...rest].forEach((z, n) => { if (z.order !== n) saveList({ ...z, order: n }); });
+}
+function moveList(id, dir) {
+  const ids = sortedLists().map(l => l.id);
+  const i = ids.indexOf(id); const j = dir === 'up' ? i - 1 : i + 1;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  saveListOrder(ids); render();
+}
+function viewListsEdit() {
+  const ls = sortedLists();
+  const rows = ls.map((l, k) => `<div class="listRow editing" data-lid="${esc(l.id)}"><span class="drag" data-drag aria-label="Drag to move">☰</span><span class="li">${esc(l.icon || '📋')}</span><span class="ln">${esc(l.name)}</span><div class="reord"><button data-act="listUp" data-id="${esc(l.id)}" aria-label="Move up"${k === 0 ? ' disabled' : ''}>▲</button><button data-act="listDown" data-id="${esc(l.id)}" aria-label="Move down"${k === ls.length - 1 ? ' disabled' : ''}>▼</button></div></div>`);
+  return sec('Your lists', `<button class="secBtn" data-act="toggleListEdit">Done</button>`)
+    + `<p class="hint">Drag ☰ or use the arrows. The order is the same on both phones.</p>` + card(rows, 'No lists yet.');
+}
+function startListDrag(e) {
+  const h = e.target.closest('[data-drag]'); if (!h || S.view !== 'lists' || !S.listEdit) return;
+  const row = h.closest('[data-lid]'); const box = row && row.parentElement; if (!box) return;
+  e.preventDefault();
+  S.dragging = true; row.classList.add('dragging');
+  const mid = r => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; };
+  const move = ev => {
+    const y = ev.clientY;
+    // Move the neighbours, never the dragged row, so the finger keeps hold of it.
+    for (let n = 0; n < 30; n++) {
+      const p = row.previousElementSibling, nx = row.nextElementSibling;
+      if (p && y < mid(p)) box.insertBefore(p, row.nextElementSibling);
+      else if (nx && y > mid(nx)) box.insertBefore(nx, row);
+      else break;
+    }
+    if (y < 70) window.scrollBy(0, -10); else if (y > window.innerHeight - 110) window.scrollBy(0, 10);
+  };
+  const end = () => {
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+    row.classList.remove('dragging'); S.dragging = false;
+    saveListOrder([...box.querySelectorAll('[data-lid]')].map(r => r.dataset.lid));
+    render();
+  };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+}
 function viewLists() {
+  if (S.listEdit) return viewListsEdit();
   const ls = sortedLists();
   const rows = ls.map(l => {
     const n = activeItems().filter(i => i.listId === l.id && !i.staple).length;
@@ -713,7 +758,8 @@ function viewLists() {
   });
   const loose = activeItems().filter(i => !byName(i.listId) && !i.staple).length;
   if (loose) rows.push(`<button class="listRow" data-act="goList" data-id="__none"><span class="li">📥</span><span class="ln">No list</span><span class="lc">${loose}</span></button>`);
-  let h = sec('Your lists', `<button class="secBtn" data-act="newList">+ New list</button>`) + card(rows, 'No lists yet.');
+  const btns = `<span class="secBtns">${ls.length > 1 ? `<button class="secBtn" data-act="toggleListEdit">Edit</button>` : ''}<button class="secBtn" data-act="newList">+ New list</button></span>`;
+  let h = sec('Your lists', btns) + card(rows, 'No lists yet.');
   const arch = sortedLists(true).filter(l => l.archived);
   if (arch.length) h += sec('Archived') + card(arch.map(l => `<button class="listRow" data-act="goList" data-id="${esc(l.id)}"><span class="li">${esc(l.icon || '📋')}</span><span class="ln">${esc(l.name)}</span><span class="lc">archived</span></button>`));
   return h;
@@ -1049,6 +1095,7 @@ function renderChips() {
   $('#chips').innerHTML = opts.map(([k, label, o]) => `<button class="chip ${S.filter === k ? 'on' : ''}" data-filter="${k}">${o ? `<i class="dot" style="background:${ownerColor(o)}"></i>` : ''}${esc(label)}</button>`).join('');
 }
 function render() {
+  if (S.dragging) return; // a drag on the Lists screen renders when it ends
   if (!S.code) return renderWelcome();
   if (!S.me) return renderWho();
   $('#app').classList.remove('hidden');
@@ -1813,7 +1860,7 @@ function moveItem(it, dir) {
 }
 function navTo(view, listId) {
   const wasList = S.view === 'list';
-  S.view = view; S.listId = listId || null; S.reorder = false;
+  S.view = view; S.listId = listId || null; S.reorder = false; S.listEdit = false;
   if (view === 'list' && !wasList) history.pushState({ list: true }, '');
   render(); window.scrollTo(0, 0);
 }
@@ -1831,6 +1878,7 @@ function bind() {
   $('#searchBtn').onclick = openSearch;
   $('#settingsBtn').onclick = openSettings;
   $('#sheetBack').onclick = () => closeSheet();
+  $('#main').onpointerdown = startListDrag;
   $('#main').onclick = e => {
     if (handleItemClick(e)) return;
     const b = e.target.closest('[data-act]'); if (!b) return;
@@ -1841,6 +1889,8 @@ function bind() {
     if (a === 'editList') openListEditor(byName(b.dataset.id));
     if (a === 'toggleDone') { S.showDone[b.dataset.key] = !S.showDone[b.dataset.key]; render(); }
     if (a === 'toggleReorder') { S.reorder = !S.reorder; render(); }
+    if (a === 'toggleListEdit') { S.listEdit = !S.listEdit; render(); }
+    if (a === 'listUp' || a === 'listDown') moveList(b.dataset.id, a === 'listUp' ? 'up' : 'down');
     if (a === 'toggleStapleEdit') { S.stapleEdit = !S.stapleEdit; render(); }
     if (a === 'moreDone') { S.doneLimit = (S.doneLimit || 150) + 150; render(); }
     if (a === 'addStaple') {
