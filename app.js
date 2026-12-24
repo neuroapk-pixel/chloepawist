@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.13';
+const APP_VERSION = '1.14';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -150,7 +150,7 @@ const sortedLists = (incArchived = false) => [...S.lists.values()].filter(l => i
 // One shopping list. Each item can say which store it is bought at.
 const shopLists = () => sortedLists().filter(l => l.kind === 'shopping');
 const shopList = () => shopLists()[0];
-const isShopItem = i => { const l = byName(i.listId); return !!l && l.kind === 'shopping' && !l.archived; };
+const isShopItem = i => { if (i.trip) return false; const l = byName(i.listId); return !!l && l.kind === 'shopping' && !l.archived; };
 const DEFAULT_STORES = ['Woolworths', 'Asian grocer', 'Chemist Warehouse'];
 const normStore = s => (s || '').trim().replace(/\s+/g, ' ').toLowerCase();
 // The store an item is bought at. Items in a second shopping list count as that list's store.
@@ -530,7 +530,7 @@ function tick(it) {
     toast(tmsg(msg), () => { deleteItem(log.id); if (keys.length) patchItem(it.id, pick(before, keys)); }, tms);
   } else {
     patchItem(it.id, { done: true, doneAt: nowIso(), doneBy: S.me });
-    toast(tmsg('Done'), () => patchItem(it.id, pick(before, ['done', 'doneAt', 'doneBy'])), tms);
+    toast(tmsg(it.trip ? 'Done. The shopping items stay until you tick them' : 'Done'), () => patchItem(it.id, pick(before, ['done', 'doneAt', 'doneBy'])), tms);
   }
 }
 function untick(it) {
@@ -612,7 +612,7 @@ function itemRow(it, opts = {}) {
   if (l?.kind === 'birthday' && it.birthYear && it.date) meta.push(`<span>Turns ${parseYmd(it.date).getFullYear() - it.birthYear}</span>`);
   if (it.repeat && it.repeat.type && it.repeat.type !== 'none' && l?.kind !== 'birthday' && l?.kind !== 'feast' && !it.done) meta.push(`<span>↻ ${esc(repName(it.repeat).replace('Every ', '').replace('Set days of the week', daysLabel(it.repeat.days)))}</span>`);
   if (opts.showList && l) meta.push(`<span>${esc(l.icon || '')} ${esc(l.name)}</span>`);
-  if (opts.showList && l?.kind === 'shopping' && itemStore(it)) meta.push(`<span>🏪 ${esc(itemStore(it))}</span>`);
+  if (opts.showList && l?.kind === 'shopping' && !it.trip && itemStore(it)) meta.push(`<span>🏪 ${esc(itemStore(it))}</span>`);
   if (it.priority === 'high') meta.push('<span class="flag">⚑ High</span>');
   if (it.priority === 'low') meta.push('<span class="flag low">Low</span>');
   if (it.checklist?.length) meta.push(`<span>☑ ${it.checklist.filter(c => c.done).length}/${it.checklist.length}</span>`);
@@ -848,6 +848,62 @@ function shopTabs() {
   return `<div class="tabs2"><button data-act="shopTab" data-tab="list" class="${t === 'list' ? 'on' : ''}">Shopping list</button><button data-act="shopTab" data-tab="recipes" class="${t === 'recipes' ? 'on' : ''}">Recipes (${S.recipes.size})</button></div>`;
 }
 // Chips that pick the store new items are added at. Any store means no store.
+const storeKey = s => normStore(s).replace(/[^a-z0-9]/g, '') || 'any';
+// A planned shopping trip is a dated task in the shopping list. It shows in Today and Upcoming,
+// is not a thing to buy, and ticking it never touches the shopping items.
+const tripTitle = st => (st ? `Shop at ${st}` : 'Shopping trip');
+function goShop(store) {
+  S.addStore = store || ''; LS.set('addStore', S.addStore); S.shopTab = 'list';
+  if (S.view === 'list') history.replaceState(null, '');
+  navTo('shop');
+  const el = store && document.getElementById('sh_' + storeKey(store));
+  if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start' });
+}
+function openTrip(trip) {
+  const l = shopList();
+  if (!l) { toast('Make a shopping list first'); return; }
+  const isNew = !trip;
+  const d = trip ? { store: itemStore(trip), date: trip.date || '', owner: trip.owner || 'shared' }
+    : { store: addStore(), date: addDays(todayStr(), 1), owner: 'shared' };
+  const p = people();
+  const draw = () => {
+    $('#sheet').innerHTML = `<div class="sheetHead"><h3>${isNew ? 'Plan a shopping trip' : 'Shopping trip'}</h3><button class="iconBtn" data-x="close">✕</button></div>
+      <p class="note">It shows in Today and Upcoming on its day. Ticking it off marks the trip done. The shopping items stay until you tick them.</p>
+      <div class="field"><label>Store (optional)</label><select id="trStore"><option value="" ${d.store ? '' : 'selected'}>Any store</option>${storeNames().map(z => `<option value="${esc(z)}" ${normStore(z) === normStore(d.store) ? 'selected' : ''}>${esc(z)}</option>`).join('')}<option value="__new">New store…</option></select></div>
+      <div class="field"><label>When</label><input id="trWhen" type="text" placeholder="Type a day, e.g. tmr, sat, 5 jan" autocomplete="off" enterkeyhint="done"><input id="trDate" type="date" value="${esc(d.date || '')}" style="margin-top:8px"></div>
+      <div class="field"><label>Who is going</label>${segHtml('trOwner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], d.owner)}</div>
+      <div class="btns"><button class="btn" data-x="save">${isNew ? 'Plan trip' : 'Save'}</button></div>
+      ${isNew ? '' : `<div class="btns"><button class="btn light" data-x="go">Open the shop list</button><button class="btn danger" data-x="del">Delete trip</button></div>`}`;
+  };
+  openSheet('', draw);
+  const sheet = $('#sheet');
+  sheet.oninput = e => {
+    if (e.target.id !== 'trWhen') return;
+    const q = parseQuick(e.target.value, { noSec: true });
+    if (q.date) { d.date = q.date; const di = document.getElementById('trDate'); if (di) di.value = q.date; }
+  };
+  sheet.onchange = e => {
+    if (e.target.id === 'trDate') d.date = e.target.value;
+    if (e.target.id === 'trStore') {
+      if (e.target.value === '__new') { d.store = askStore() || d.store; draw(); } else d.store = e.target.value;
+    }
+  };
+  sheet.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.closest('[data-seg="trOwner"]')) { d.owner = b.dataset.v; draw(); return; }
+    const x = b.dataset.x;
+    if (x === 'close') closeSheet();
+    if (x === 'go') { closeSheet(); goShop(d.store); }
+    if (x === 'del') { closeSheet(); removeItem(trip); render(); }
+    if (x === 'save') {
+      if (!d.date) { toast('Pick a day for the trip'); return; }
+      const f = { title: tripTitle(d.store), date: d.date, owner: d.owner, store: d.store || null };
+      if (isNew) saveItem(newItem({ listId: l.id, trip: true, ...f }));
+      else patchItem(trip.id, f);
+      closeSheet(); toast(`${f.title}: ${fmtDate(f.date)}`); render();
+    }
+  };
+}
 function storeChips() {
   const cur = normStore(addStore());
   return `<div class="chips storeChips"><span class="chipLbl">Buy at</span><button class="chip ${cur ? '' : 'on'}" data-act="shopStore" data-store="">Any store</button>${storeNames().map(n => `<button class="chip ${normStore(n) === cur ? 'on' : ''}" data-act="shopStore" data-store="${esc(n)}">${esc(n)}</button>`).join('')}<button class="chip" data-act="editStores">✎ Stores</button></div>`;
@@ -866,8 +922,12 @@ function viewShop() {
   const groups = byStore(now);
   h += sec(`This week's shop (${now.length})`, now.length > 1 ? `<button class="secBtn" data-act="toggleReorder">${S.reorder ? 'Finish' : 'Reorder'}</button>` : '');
   if (!now.length) h += `<div class="empty">Nothing on the list. Tap a regular item below to add it.</div>`;
-  else if (!S.reorder && groups.some(g => g.name)) h += groups.map(g => `<div class="storeHead">${esc(g.name || 'Any store')}</div>` + card(g.items.map(i => itemRow(i)))).join('');
+  else if (!S.reorder && groups.some(g => g.name)) h += groups.map(g => `<div class="storeHead" id="sh_${esc(storeKey(g.name))}">${esc(g.name || 'Any store')}</div>` + card(g.items.map(i => itemRow(i)))).join('');
   else h += card(now.map(i => itemRow(i, { right: reord })));
+  const trips = activeItems().filter(i => i.trip && i.listId === l.id && matchesFilter(i)).sort(sortByDate);
+  h += sec('Shopping trips', `<button class="secBtn" data-act="planTrip">+ Plan a trip</button>`);
+  h += trips.length ? card(trips.map(i => itemRow(i, { rel: true, right: `<button class="rowBtn" data-act="editTrip">Edit</button>` })))
+    : `<div class="hint">Plan a day to go shopping, e.g. Woolworths tomorrow. It shows in Today and Upcoming.</div>`;
   h += sec('Regular items', `<button class="secBtn" data-act="toggleStapleEdit">${S.stapleEdit ? 'Finish' : 'Edit'}</button>`);
   const chip = s => `<button class="staple ${onList.has(s.title.trim().toLowerCase()) ? 'onlist' : ''}" data-act="${S.stapleEdit ? 'editStaple' : 'addStaple'}" data-id="${esc(s.id)}">${esc(s.title)}${S.stapleEdit ? '<span class="x">✎</span>' : ''}</button>`;
   const sg = byStore(staples); const named = sg.some(g => g.name);
@@ -1848,6 +1908,12 @@ function handleItemClick(e, inSheet = false) {
   if (act === 'tick') { tick(it); if (inSheet) closeSheet(); return true; }
   if (act === 'untick') { untick(it); if (inSheet) closeSheet(); return true; }
   if (act === 'up' || act === 'down') { moveItem(it, act); return true; }
+  if (act === 'editTrip') { openTrip(it); return true; }
+  if (it.trip && (act === 'open' || !act)) {
+    if (inSheet) closeSheet();
+    if (S.view === 'shop' && !inSheet && !it.done) openTrip(it); else goShop(itemStore(it));
+    return true;
+  }
   if (act === 'open' || !act) { if (inSheet) closeSheet(); setTimeout(() => openEditor(it), inSheet ? 30 : 0); return true; }
   return true;
 }
@@ -1907,6 +1973,7 @@ function bind() {
     if (a === 'editStaple') { const st = S.items.get(b.dataset.id); if (st) openEditor(st); }
     if (a === 'shopStore') { S.addStore = b.dataset.store || ''; LS.set('addStore', S.addStore); render(); }
     if (a === 'editStores') openStores();
+    if (a === 'planTrip') openTrip(null);
     if (a === 'newShopList') openListEditor(null, { kind: 'shopping', icon: '🛒', name: 'Shopping' });
     if (a === 'startNew') startNew();
     if (a === 'shopTab') { S.shopTab = b.dataset.tab; render(); }
