@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.12';
+const APP_VERSION = '1.13';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -711,15 +711,17 @@ function saveListOrder(ids) {
   const rest = sortedLists(true).filter(l => !ids.includes(l.id));
   [...first, ...rest].forEach((z, n) => { if (z.order !== n) saveList({ ...z, order: n }); });
 }
+// Shopping lives in the Shop tab only, so the Lists screen shows the to-do lists.
+const todoLists = () => sortedLists().filter(l => l.kind !== 'shopping');
 function moveList(id, dir) {
-  const ids = sortedLists().map(l => l.id);
+  const ids = todoLists().map(l => l.id);
   const i = ids.indexOf(id); const j = dir === 'up' ? i - 1 : i + 1;
   if (i < 0 || j < 0 || j >= ids.length) return;
   [ids[i], ids[j]] = [ids[j], ids[i]];
   saveListOrder(ids); render();
 }
 function viewListsEdit() {
-  const ls = sortedLists();
+  const ls = todoLists();
   const rows = ls.map((l, k) => `<div class="listRow editing" data-lid="${esc(l.id)}"><span class="drag" data-drag aria-label="Drag to move">☰</span><span class="li">${esc(l.icon || '📋')}</span><span class="ln">${esc(l.name)}</span><div class="reord"><button data-act="listUp" data-id="${esc(l.id)}" aria-label="Move up"${k === 0 ? ' disabled' : ''}>▲</button><button data-act="listDown" data-id="${esc(l.id)}" aria-label="Move down"${k === ls.length - 1 ? ' disabled' : ''}>▼</button></div></div>`);
   return sec('Your lists', `<button class="secBtn" data-act="toggleListEdit">Done</button>`)
     + `<p class="hint">Drag ☰ or use the arrows. The order is the same on both phones.</p>` + card(rows, 'No lists yet.');
@@ -751,7 +753,7 @@ function startListDrag(e) {
 }
 function viewLists() {
   if (S.listEdit) return viewListsEdit();
-  const ls = sortedLists();
+  const ls = todoLists();
   const rows = ls.map(l => {
     const n = activeItems().filter(i => i.listId === l.id && !i.staple).length;
     return `<button class="listRow" data-act="goList" data-id="${esc(l.id)}"><span class="li">${esc(l.icon || '📋')}</span><span class="ln">${esc(l.name)}</span><span class="lc">${n}</span></button>`;
@@ -1361,7 +1363,7 @@ function openListEditor(l, preset) {
       <div class="field"><label>Icon</label><div class="icons">${LIST_ICONS.map(ic => `<button type="button" data-icon="${ic}" class="${ic === d.icon ? 'on' : ''}">${ic}</button>`).join('')}</div></div>
       ${d.kind === 'shopping' ? '' : `<div class="field"><label>New items are for</label>${segHtml('lnOwner', [['shared', people().shared.name, ownerColor('shared')], ['pav', people().pav.name, ownerColor('pav')], ['chloe', people().chloe.name, ownerColor('chloe')]], d.owner || 'shared')}<p class="note">You can still change it on each item.</p></div>`}
       ${d.kind === 'shopping' || d.kind === 'cover' ? '' : `<div class="field"><label>Sections (optional)</label><input type="text" id="lnSecs" value="${esc((d.sections || []).join(', '))}" placeholder="e.g. Family, Friends, Work"><p class="note">Separate them with commas. Items are grouped under these inside the list, and items with no section show under Other.</p></div>`}
-      <div class="field"><label>Type</label><select id="lnKind">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}" ${k === d.kind ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      <div class="field"><label>Type</label><select id="lnKind">${Object.entries(KINDS).filter(([k]) => k !== 'shopping' || d.kind === 'shopping').map(([k, v]) => `<option value="${k}" ${k === d.kind ? 'selected' : ''}>${v}</option>`).join('')}</select>
       <p class="note">Cover shifts count your covers. Birthdays and feasts repeat every year. Longer term has no dates.</p></div>
       <div class="btns"><button class="btn" data-x="save">Save</button></div>
       ${isNew ? '' : `<div class="btns"><button class="btn light" data-x="up">Move up</button><button class="btn light" data-x="down">Move down</button></div>
