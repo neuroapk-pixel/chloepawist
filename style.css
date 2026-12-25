@@ -310,3 +310,16 @@ h2.sec.overdue { color: var(--danger); }
 .sugs:empty { display: none; }
 .sug { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 7px 12px; font: inherit; font-size: 14px; color: var(--ink); min-height: 36px; }
 .sug small, .storeTag { color: var(--ink2); }
+/* 1.23: Shop add bar pinned under the header, suggestions, ☆ for regular items, folding store headings */
+.shopTop { position: sticky; top: var(--topH, 96px); z-index: 15; background: var(--bg); margin: 0 -12px; padding: 2px 12px 6px; border-bottom: 1px solid var(--line); }
+.shopTop .quick { margin-bottom: 2px; }
+.shopTop .sugs { margin: 6px 0 0; }
+.sug.onlist { background: #C3EBD7; border-color: #9ED3B8; }
+.rowBtn.star { font-size: 20px; line-height: 1; padding: 4px 10px; color: var(--ink2); }
+.foldHead { display: flex; width: 100%; justify-content: space-between; align-items: center; background: none; border: none; text-align: left; font: inherit; color: inherit; min-height: 40px; cursor: pointer; }
+.foldHead small { color: var(--ink2); font-weight: 400; }
+.foldHead .fold { color: var(--ink2); font-size: 14px; padding-left: 8px; }
+.staplesCard .foldHead { padding: 10px 12px 4px; }
+.staple .also { display: block; font-size: 12px; color: var(--ink2); margin-top: 1px; }
+.alsoAt { display: flex; flex-wrap: wrap; gap: 6px; }
+.alsoChip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 7px 12px; font-size: 14px; min-height: 36px; }

@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.22';
+const APP_VERSION = '1.23';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -199,19 +199,33 @@ function itemStore(i) {
   const l = byName(i.listId); const main = shopList();
   return l && main && l.kind === 'shopping' && l.id !== main.id ? l.name : '';
 }
+// Every store an item is sold at: its main store first, then any others ticked in its sheet.
+function itemStores(i) {
+  const main = itemStore(i); if (!main) return [];
+  const out = [main]; const seen = new Set([normStore(main)]);
+  for (const s of i.alsoAt || []) { const k = normStore(s); if (k && !seen.has(k)) { seen.add(k); out.push(String(s).trim()); } }
+  return out;
+}
+// Store fields to copy from one item to another.
+const storeFields = i => { const s = itemStores(i); return s.length ? { store: s[0], ...(s.length > 1 ? { alsoAt: s.slice(1) } : {}) } : {}; };
 function storeNames() {
   const out = []; const seen = new Set();
   const add = s => { const k = normStore(s); if (k && !seen.has(k)) { seen.add(k); out.push(s.trim()); } };
   (S.settings?.stores || DEFAULT_STORES).forEach(add);
-  allItems().filter(isShopItem).forEach(i => add(itemStore(i)));
+  allItems().filter(isShopItem).forEach(i => itemStores(i).forEach(add));
   return out;
 }
 const addStore = () => { const k = normStore(S.addStore); return k ? (storeNames().find(n => normStore(n) === k) || '') : ''; };
-// Items split by store, in the stores' order, with Any store last.
-function byStore(arr) {
+// Items split by store, in the stores' order, with Any store last. With every set, an item sold at
+// several stores shows under each of them.
+function byStore(arr, every = false) {
   const groups = new Map(storeNames().map(n => [normStore(n), { name: n, items: [] }]));
   const none = { name: '', items: [] };
-  for (const i of arr) { const k = normStore(itemStore(i)); (k && groups.get(k) || none).items.push(i); }
+  for (const i of arr) {
+    const ks = every ? itemStores(i).map(normStore) : [normStore(itemStore(i))];
+    const gs = ks.map(k => k && groups.get(k)).filter(Boolean);
+    (gs.length ? gs : [none]).forEach(g => g.items.push(i));
+  }
   return [...groups.values(), none].filter(g => g.items.length);
 }
 // Asks for a new store's name and adds it to the household's stores.
@@ -658,7 +672,7 @@ function itemRow(it, opts = {}) {
   if ((l?.kind === 'birthday' || l?.kind === 'feast') && !it.done && !it.logOf) meta.push('<span>↻ yearly</span>');
   if (it.repeat && it.repeat.type && it.repeat.type !== 'none' && l?.kind !== 'birthday' && l?.kind !== 'feast' && !it.done) meta.push(`<span>↻ ${esc(repName(it.repeat).replace('Every ', '').replace('Set days of the week', daysLabel(it.repeat.days)))}</span>`);
   if (opts.showList && l) meta.push(`<span>${esc(l.icon || '')} ${esc(l.name)}</span>`);
-  if (opts.showList && l?.kind === 'shopping' && !it.trip && itemStore(it)) meta.push(`<span>🏪 ${esc(itemStore(it))}</span>`);
+  if (opts.showList && l?.kind === 'shopping' && !it.trip && itemStore(it)) meta.push(`<span>🏪 ${esc(itemStores(it).join(', '))}</span>`);
   if (it.priority === 'high') meta.push('<span class="flag">⚑ High</span>');
   if (it.priority === 'low') meta.push('<span class="flag low">Low</span>');
   // Steps open under the item with a tap on their count, so they can be ticked without opening it.
@@ -1010,6 +1024,31 @@ function openTrip(trip) {
     }
   };
 }
+const foldedStores = () => { try { return new Set(JSON.parse(LS.get('foldStores') || '[]')); } catch (e) { return new Set(); } };
+// The name of a shop item without an amount in brackets, e.g. "Soy sauce (2 tbsp)" is Soy sauce.
+const bareName = t => String(t || '').replace(/\s*\([^()]*\)\s*$/, '').trim();
+// The regular item with the same name as this shop item, if there is one.
+const regularFor = i => regularItems().find(s => normSec(s.title) === normSec(bareName(i.title)));
+// Puts a regular item on this week's shop, at its own store.
+function addStapleToShop(st) {
+  const sl = shopList(); if (!st || !sl) return null;
+  const exists = activeItems().some(i => isShopItem(i) && !i.staple && i.title.trim().toLowerCase() === st.title.trim().toLowerCase());
+  if (exists) { toast(`${st.title} is already on this week's shop`); return null; }
+  const where = itemStores(st).join(', ');
+  const it = newItem({ listId: sl.id, title: st.title, ...storeFields(st) }); saveItem(it);
+  toast(`${st.title} added${where ? ' at ' + where : ''}`, () => { deleteItem(it.id); render(); }); render();
+  return it;
+}
+// Suggestions under the shop's add bar: regular items that match the last thing typed.
+function shopSugs() {
+  const inp = document.getElementById('shopIn'); const box = document.getElementById('shopSug'); if (!inp || !box) return;
+  const q = (inp.value.split(/[,;]/).pop() || '').trim().toLowerCase();
+  if (q.length < 2) { box.innerHTML = ''; return; }
+  const onList = new Set(activeItems().filter(i => isShopItem(i) && !i.staple).map(i => i.title.trim().toLowerCase()));
+  const m = regularItems().filter(s => s.title.toLowerCase().includes(q))
+    .sort((a, b) => (b.title.toLowerCase().startsWith(q) ? 1 : 0) - (a.title.toLowerCase().startsWith(q) ? 1 : 0) || a.title.localeCompare(b.title)).slice(0, 5);
+  box.innerHTML = m.map(s => `<button type="button" class="sug${onList.has(s.title.trim().toLowerCase()) ? ' onlist' : ''}" data-act="sugStaple" data-id="${esc(s.id)}">${esc(s.title)}${itemStore(s) ? ` <small>· ${esc(itemStores(s).join(', '))}</small>` : ''}${onList.has(s.title.trim().toLowerCase()) ? ' <small>✓ on list</small>' : ''}</button>`).join('');
+}
 function storeChips() {
   const cur = normStore(addStore());
   return `<div class="chips storeChips"><span class="chipLbl">Buy at</span><button class="chip ${cur ? '' : 'on'}" data-act="shopStore" data-store="">Any store</button>${storeNames().map(n => `<button class="chip ${normStore(n) === cur ? 'on' : ''}" data-act="shopStore" data-store="${esc(n)}">${esc(n)}</button>`).join('')}<button class="chip" data-act="editStores">✎ Stores</button></div>`;
@@ -1023,13 +1062,15 @@ function viewShop() {
   const staples = all.filter(i => i.staple).sort((a, b) => a.title.localeCompare(b.title));
   const onList = new Set(now.map(i => i.title.trim().toLowerCase()));
   const at = addStore();
-  let h = shopTabs() + storeChips() + quickBar(at ? `Add for ${at}` : 'Add items, commas for several', 'shopIn', false);
+  // The store chips and the add bar stay at the top while you scroll the shop.
+  let h = shopTabs() + `<div class="shopTop">${storeChips()}${quickBar(at ? `Add for ${at}` : 'Add items, commas for several', 'shopIn', false)}<div id="shopSug" class="sugs"></div></div>`;
+  const star = i => regularFor(i) ? '' : `<button class="rowBtn star" data-act="makeRegular" aria-label="Save as a regular item" title="Save as a regular item">☆</button>`;
   const reord = S.reorder ? `<div class="reord"><button data-act="up" aria-label="Move up">▲</button><button data-act="down" aria-label="Move down">▼</button></div>` : '';
-  const groups = byStore(now);
+  const groups = byStore(now, true);
   h += sec(`This week's shop (${now.length})`, now.length > 1 ? `<button class="secBtn" data-act="toggleReorder">${S.reorder ? 'Finish' : 'Reorder'}</button>` : '');
   if (!now.length) h += `<div class="empty">Nothing on the list. Tap a regular item below to add it.</div>`;
-  else if (!S.reorder && groups.some(g => g.name)) h += groups.map(g => `<div class="storeHead" id="sh_${esc(storeKey(g.name))}">${esc(g.name || 'Any store')}</div>` + card(g.items.map(i => itemRow(i)))).join('');
-  else h += card(now.map(i => itemRow(i, { right: reord })));
+  else if (!S.reorder && groups.some(g => g.name)) h += groups.map(g => `<div class="storeHead" id="sh_${esc(storeKey(g.name))}">${esc(g.name || 'Any store')}</div>` + card(g.items.map(i => itemRow(i, { right: star(i) })))).join('');
+  else h += card(now.map(i => itemRow(i, { right: S.reorder ? reord : star(i) })));
   const trips = activeItems().filter(i => i.trip && i.listId === l.id && matchesFilter(i)).sort(sortByDate);
   // The button sits on the left under the trips, so the + button never covers it.
   h += sec('Shopping trips');
@@ -1037,18 +1078,23 @@ function viewShop() {
     : `<div class="hint">Plan a day to go shopping, e.g. Woolworths tomorrow. It shows in Planner.</div>`;
   h += `<div class="leftBtn"><button class="btn light sm" data-act="planTrip">+ Plan a trip</button></div>`;
   h += sec('Regular items', `<button class="secBtn" data-act="toggleStapleEdit">${S.stapleEdit ? 'Finish' : 'Edit'}</button>`);
-  const chip = s => `<button class="staple ${onList.has(s.title.trim().toLowerCase()) ? 'onlist' : ''}" data-act="${S.stapleEdit ? 'editStaple' : 'addStaple'}" data-id="${esc(s.id)}">${esc(s.title)}${S.stapleEdit ? '<span class="x">✎</span>' : ''}</button>`;
-  const sg = byStore(staples); const named = sg.some(g => g.name);
-  h += staples.length ? `<div class="card staplesCard">${sg.map(g => `${named ? `<div class="stapleHead">${esc(g.name || 'Any store')}</div>` : ''}<div class="staples">${g.items.map(chip).join('')}</div>`).join('')}</div>`
-    : `<div class="card"><div class="staples"><span class="note">Add the things you buy often. They never get ticked off.</span></div></div>`;
-  h += quickBar(at ? `Regular item for ${at}` : 'New regular item, e.g. Milk', 'stapleIn', false);
-  h += `<div class="hint">${S.stapleEdit ? 'Tap a regular item to rename it, change its store or delete it.' : "Tap a regular item to put it on this week's shop. Green ones are already on it. To set an item's store, tap the item (for regular items, tap Edit first)."}</div>`;
+  const chip = s => `<button class="staple ${onList.has(s.title.trim().toLowerCase()) ? 'onlist' : ''}" data-act="${S.stapleEdit ? 'editStaple' : 'addStaple'}" data-id="${esc(s.id)}">${esc(s.title)}${itemStores(s).length > 1 ? `<small class="also">also ${esc(itemStores(s).slice(1).join(', '))}</small>` : ''}${S.stapleEdit ? '<span class="x">✎</span>' : ''}</button>`;
+  // Picking a store shows only that store's regular items. Each store heading folds, and stays folded on this phone.
+  const shown = at ? staples.filter(s => itemStores(s).some(z => normStore(z) === normStore(at))) : staples;
+  const sg = byStore(shown); const named = sg.some(g => g.name); const folded = foldedStores();
+  const head = g => { const k = storeKey(g.name); const f = folded.has(k);
+    return `<button class="stapleHead foldHead" data-act="foldStore" data-k="${esc(k)}" aria-expanded="${f ? 'false' : 'true'}"><span>${esc(g.name || 'Any store')} <small>(${g.items.length})</small></span><span class="fold">${f ? '▸' : '▾'}</span></button>`; };
+  if (at && staples.length) h += `<div class="hint">Showing regular items for ${esc(at)}. Pick Any store to see them all.</div>`;
+  h += shown.length ? `<div class="card staplesCard">${sg.map(g => `${named ? head(g) : ''}${named && folded.has(storeKey(g.name)) ? '' : `<div class="staples">${g.items.map(chip).join('')}</div>`}`).join('')}</div>`
+    : `<div class="card"><div class="staples"><span class="note">${staples.length ? `No regular items for ${esc(at)} yet.` : "Add the things you buy often. They never get ticked off. Tap ☆ on an item in this week's shop to save it here."}</span></div></div>`;
+  if (S.stapleEdit) h += quickBar(at ? `Regular item for ${at}` : 'New regular item, e.g. Milk', 'stapleIn', false);
+  h += `<div class="hint">${S.stapleEdit ? 'Tap a regular item to rename it, change its store or delete it.' : "Tap a regular item to put it on this week's shop. Green ones are already on it. Tap ☆ on an item in this week's shop to save it as a regular item."}</div>`;
   h += doneSection(all.filter(i => !i.staple), 'shop', `<button class="secBtn" data-act="clearShopDone">Clear</button>`);
   return h;
 }
 // Add or remove stores. Removing one moves its items to Any store.
 function openStores() {
-  const using = n => allItems().filter(i => isShopItem(i) && normStore(itemStore(i)) === normStore(n));
+  const using = n => allItems().filter(i => isShopItem(i) && itemStores(i).some(z => normStore(z) === normStore(n)));
   const draw = () => {
     const names = storeNames();
     $('#sheet').innerHTML = `<div class="sheetHead"><h3>Stores</h3><button class="iconBtn" data-x="close">✕</button></div>
@@ -1064,7 +1110,8 @@ function openStores() {
     if (b.dataset.rm !== undefined) {
       const n = b.dataset.rm; const its = using(n); const main = shopList();
       if (its.length && !confirm(`Remove ${n}? Its ${its.length} item${its.length > 1 ? 's' : ''} will move to Any store.`)) return;
-      its.forEach(i => patchItem(i.id, { store: null, ...(main ? { listId: main.id } : {}) }));
+      its.forEach(i => { const rest = itemStores(i).filter(z => normStore(z) !== normStore(n));
+        patchItem(i.id, { store: rest[0] || null, alsoAt: rest.length > 1 ? rest.slice(1) : null, ...(main ? { listId: main.id } : {}) }); });
       const st = JSON.parse(JSON.stringify(S.settings || { people: {} }));
       st.stores = (S.settings?.stores || DEFAULT_STORES).filter(s => normStore(s) !== normStore(n));
       saveSettings(st);
@@ -1146,7 +1193,7 @@ function openRecipe(r, isNew = false) {
     if (q.length < 2 || link) { box.innerHTML = ''; return; }
     const m = regularItems().filter(s => s.title.toLowerCase().includes(q))
       .sort((a, b) => (b.title.toLowerCase().startsWith(q) ? 1 : 0) - (a.title.toLowerCase().startsWith(q) ? 1 : 0) || a.title.localeCompare(b.title)).slice(0, 4);
-    box.innerHTML = m.map(s => `<button type="button" class="sug" data-x="sug" data-id="${esc(s.id)}">${esc(s.title)}${itemStore(s) ? ` <small>· ${esc(itemStore(s))}</small>` : ''}</button>`).join('');
+    box.innerHTML = m.map(s => `<button type="button" class="sug" data-x="sug" data-id="${esc(s.id)}">${esc(s.title)}${itemStore(s) ? ` <small>· ${esc(itemStores(s).join(', '))}</small>` : ''}</button>`).join('');
   };
   const addIng = () => {
     const n = $('#rcIngN').value.trim(); if (!n) return false;
@@ -1216,11 +1263,11 @@ function openRecipe(r, isNew = false) {
 // Regular shopping items, used to suggest ingredients and to know their store.
 const regularItems = () => activeItems().filter(i => i.staple && byName(i.listId)?.kind === 'shopping');
 // The store an ingredient is bought at: from the regular item it was linked to, or one with the same name.
-function ingStore(g) {
+function ingReg(g) {
   const linked = g.staple && g.linkName === g.name && S.items.get(g.staple);
-  const s = (linked && linked.staple && !linked.done ? linked : null) || regularItems().find(x => normSec(x.title) === normSec(g.name));
-  return s ? itemStore(s) || '' : '';
+  return (linked && linked.staple && !linked.done ? linked : null) || regularItems().find(x => normSec(x.title) === normSec(g.name)) || null;
 }
+const ingStore = g => { const s = ingReg(g); return s ? itemStores(s).join(', ') : ''; };
 function openAddToShop(r) {
   const l = shopList();
   if (!l) { toast('Make a list with the type Shopping first'); return; }
@@ -1255,7 +1302,8 @@ function openAddToShop(r) {
     if (x === 'add') {
       const chosen = ings.filter(g => pick.get(g.id));
       if (!chosen.length) return;
-      const added = chosen.map((g, k) => { const st = ingStore(g) || at; return newItem({ listId: l.id, title: ingLine(g), notes: `For ${r.name}`, order: Date.now() + k, ...(st ? { store: st } : {}) }); });
+      const added = chosen.map((g, k) => { const reg = ingReg(g); const sf = reg && itemStore(reg) ? storeFields(reg) : (at ? { store: at } : {});
+        return newItem({ listId: l.id, title: ingLine(g), notes: `For ${r.name}`, order: Date.now() + k, ...sf }); });
       added.forEach(saveItem);
       closeSheet(); S.view = 'shop'; S.shopTab = 'list'; render();
       toast(`Added ${added.length} to the shop${at && !chosen.some(g => ingStore(g)) ? ' at ' + at : ''}`, () => { added.forEach(i => deleteItem(i.id)); render(); });
@@ -1322,6 +1370,7 @@ function render() {
     const el = document.getElementById(keepFocus); el.value = keepVal; el.focus();
   }
   document.querySelectorAll('#main input[data-qp]').forEach(updatePreview);
+  if (S.view === 'shop') { shopSugs(); const t = $('#top'); if (t?.offsetHeight) document.documentElement.style.setProperty('--topH', t.offsetHeight + 'px'); }
   window.scrollTo(0, y);
 }
 function renderWelcome() {
@@ -1381,7 +1430,7 @@ function openEditor(it, isNew = false, restored = false) {
     ${restored ? '<div class="draftNote"><span>Draft kept</span><button class="linkBtn" data-x="discard">Discard</button></div>' : ''}
     <div class="field"><div class="edq"><div class="qhl" id="edTitle_hl" aria-hidden="true"></div><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}" autocomplete="off"></div><div class="qchips" id="edTitle_chips"></div></div>
     ${draft.staple ? '' : `<div class="field"><label>Who it's for</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
-    ${k === 'shopping' ? `<div class="field"><label>Store (optional)</label><select id="edStore"><option value="" ${itemStore(draft) ? '' : 'selected'}>Any store</option>${storeNames().map(n => `<option value="${esc(n)}" ${normStore(n) === normStore(itemStore(draft)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new">New store…</option></select></div>` : `<div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>`}
+    ${k === 'shopping' ? `<div class="field"><label>Store (optional)</label><select id="edStore"><option value="" ${itemStore(draft) ? '' : 'selected'}>Any store</option>${storeNames().map(n => `<option value="${esc(n)}" ${normStore(n) === normStore(itemStore(draft)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new">New store…</option></select></div>${itemStore(draft) && storeNames().length > 1 ? `<div class="field"><label>Also sold at</label><div class="alsoAt">${storeNames().filter(n => normStore(n) !== normStore(itemStore(draft))).map(n => `<label class="alsoChip"><input type="checkbox" data-also="${esc(n)}" ${(draft.alsoAt || []).some(z => normStore(z) === normStore(n)) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div></div>` : ''}` : `<div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>`}
     ${listSections(byName(draft.listId)).length ? `<div class="field"><label>Section</label><select id="edSection"><option value="" ${secOf(byName(draft.listId), draft.section) ? '' : 'selected'}>None (shows under Other)</option>${listSections(byName(draft.listId)).map(s => `<option value="${esc(s)}" ${normSec(s) === normSec(draft.section) ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : ''}
     ${k === 'shopping' ? `<div class="field"><label><input type="checkbox" id="edStaple" ${draft.staple ? 'checked' : ''}> Regular item (never ticked off)</label></div>` : ''}
     ${draft.staple || noDateKind(k) ? '' : `<div class="field"><label>${k === 'feast' ? "This year's date" : 'Date'}</label><div class="row2"><input type="date" id="edDate" value="${esc(draft.date || '')}">${k === 'cover' || k === 'birthday' || k === 'feast' ? '' : `<input type="time" id="edTime" value="${esc(draft.time || '')}">`}</div>
@@ -1456,6 +1505,12 @@ function openEditor(it, isNew = false, restored = false) {
     if (v('edTitle')) draft.title = v('edTitle').value;
     if (v('edList')) draft.listId = v('edList').value || null;
     if (v('edStore') && v('edStore').value !== '__new') draft.store = v('edStore').value || null;
+    if (v('edStore')) {
+      const ticks = [...document.querySelectorAll('#sheet [data-also]')];
+      if (ticks.length) draft.alsoAt = ticks.filter(c => c.checked).map(c => c.dataset.also);
+      if (draft.alsoAt) draft.alsoAt = draft.alsoAt.filter(z => normStore(z) !== normStore(draft.store));
+      if (!draft.store || !draft.alsoAt?.length) draft.alsoAt = null;
+    }
     if (v('edSection')) draft.section = v('edSection').value || null;
     if (v('edDate')) draft.date = v('edDate').value || null;
     if (v('edTime')) draft.time = v('edTime').value || null;
@@ -1495,6 +1550,7 @@ function openEditor(it, isNew = false, restored = false) {
     if (e.target.id === 'edRepeat') EQ.noRepeat = true;
     if (e.target.id === 'edSection') EQ.noSec = true;
     if (e.target.id === 'edStore' && e.target.value === '__new') { grab(); const n = askStore(); if (n) draft.store = n; draw(); return; }
+    if (e.target.id === 'edStore') { grab(); draw(); return; }
     if (['edList', 'edRepeat', 'edStaple', 'edDate'].includes(e.target.id)) {
       grab();
       const k = kindOf();
@@ -2037,11 +2093,12 @@ function quickAdd(inputId) {
     const parts = text.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
     const staple = inputId === 'stapleIn';
     const at = addStore();
-    parts.forEach((t, k) => saveItem(newItem({ listId: sl.id, title: t, staple, order: Date.now() + k, ...(at ? { store: at } : {}) })));
+    parts.forEach((t, k) => { const reg = !staple && !at && regularFor({ title: t }); const sf = at ? { store: at } : reg ? storeFields(reg) : {};
+      saveItem(newItem({ listId: sl.id, title: reg ? reg.title : t, staple, order: Date.now() + k, ...sf })); });
     inp.value = '';
     if (staple) toast((parts.length > 1 ? `${parts.length} regular items added` : 'Regular item added') + (at ? ' at ' + at : ''));
     else if (parts.length > 1) toast(`Added ${parts.length} to the shop${at ? ' at ' + at : ''}`);
-    render(); document.getElementById(inputId)?.focus(); return;
+    render(); document.getElementById(inputId)?.focus(); shopSugs(); return;
   }
   if (inputId === 'recipeIn') { inp.value = ''; openRecipe(newRecipe(text), true); return; }
   const listId = quickTarget(inputId, text) || null;
@@ -2130,6 +2187,13 @@ function handleItemClick(e, inSheet = false) {
   if (act === 'untick') { untick(it); if (inSheet) closeSheet(); return true; }
   if (act === 'up' || act === 'down') { moveItem(it, act); return true; }
   if (act === 'editTrip') { openTrip(it); return true; }
+  if (act === 'makeRegular') {
+    if (regularFor(it)) { toast('Already a regular item'); return true; }
+    const where = itemStores(it).join(', '); const name = bareName(it.title) || it.title;
+    const st = newItem({ listId: it.listId, title: name, staple: true, ...storeFields(it) }); saveItem(st);
+    toast(`${name} saved as a regular item${where ? ' at ' + where : ''}`, () => { deleteItem(st.id); render(); }); render();
+    return true;
+  }
   if (act === 'steps') {
     if (inSheet) { closeSheet(); setTimeout(() => openEditor(it), 30); return true; }
     S.openSteps = S.openSteps || new Set();
@@ -2228,13 +2292,16 @@ function bind() {
     if (a === 'listUp' || a === 'listDown') moveList(b.dataset.id, a === 'listUp' ? 'up' : 'down');
     if (a === 'toggleStapleEdit') setMode('stapleEdit', !S.stapleEdit);
     if (a === 'moreDone') { S.doneLimit = (S.doneLimit || 150) + 150; render(); }
-    if (a === 'addStaple') {
-      const st = S.items.get(b.dataset.id); const sl = shopList();
-      const exists = activeItems().some(i => isShopItem(i) && !i.staple && i.title.trim().toLowerCase() === st.title.trim().toLowerCase());
-      if (exists) { toast(`${st.title} is already on this week's shop`); return; }
-      const where = itemStore(st);
-      const it = newItem({ listId: sl.id, title: st.title, ...(where ? { store: where } : {}) }); saveItem(it);
-      toast(`${st.title} added`, () => deleteItem(it.id)); render();
+    if (a === 'addStaple') addStapleToShop(S.items.get(b.dataset.id));
+    if (a === 'sugStaple') {
+      const inp = document.getElementById('shopIn');
+      if (inp) { const parts = inp.value.split(/[,;]/); parts.pop(); inp.value = parts.length ? parts.join(',') + ', ' : ''; }
+      addStapleToShop(S.items.get(b.dataset.id));
+      const i2 = document.getElementById('shopIn'); if (i2) { i2.focus(); } shopSugs();
+    }
+    if (a === 'foldStore') {
+      const f = foldedStores(); const k = b.dataset.k; f.has(k) ? f.delete(k) : f.add(k);
+      LS.set('foldStores', JSON.stringify([...f])); render();
     }
     if (a === 'delStaple') { const st = S.items.get(b.dataset.id); removeItem(st); render(); }
     if (a === 'editStaple') { const st = S.items.get(b.dataset.id); if (st) openEditor(st); }
@@ -2284,7 +2351,7 @@ function bind() {
   $('#main').onchange = e => {
     if (e.target.dataset.qlist) { const id = e.target.dataset.qlist; (QA[id] || (QA[id] = {})).list = e.target.value; const inp = document.getElementById(id); if (inp) { updatePreview(inp); inp.focus(); } }
   };
-  $('#main').addEventListener('input', e => { if (e.target.dataset?.qp) updatePreview(e.target); });
+  $('#main').addEventListener('input', e => { if (e.target.dataset?.qp) updatePreview(e.target); if (e.target.id === 'shopIn') shopSugs(); });
   $('#main').addEventListener('scroll', e => { if (e.target.dataset?.qp) { const hl = document.getElementById(e.target.id + '_hl'); if (hl) hl.scrollLeft = e.target.scrollLeft; } }, true);
   $('#main').addEventListener('click', e => {
     const b = e.target.closest('[data-qx]'); if (!b) return;
