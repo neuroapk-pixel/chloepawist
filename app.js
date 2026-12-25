@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.18';
+const APP_VERSION = '1.19';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -733,7 +733,7 @@ function viewToday() {
     if (!months.has(k)) months.set(k, []);
     months.get(k).push(it);
   }
-  let h = filterNote() + quickBar('Add for today, or type a day: "Bins tonight", "Sat cover"');
+  let h = filterNote() + quickBar('Add, e.g. "Bins tonight"');
   h += `<div class="hint">Add a day or date to plan ahead: "fri", "5 jan", "12/3", "every 3 weeks". ${defaultListId() ? `It goes to ${esc(byName(defaultListId()).name)} unless you pick another list.` : 'It goes in no list and shows by its date, unless you pick a list.'} Tap the name button to make it someone's, or type @pav or @chloe.</div>`;
   const fresh = allItems().filter(i => i.done && isFresh(i));
   if (fresh.length) h += `<div class="noticeCard fresh"><span>${esc(ownerName(partner()))} ticked off ${fresh.length} thing${fresh.length > 1 ? 's' : ''} since you last looked</span><button data-act="seeDone">See</button></div>`;
@@ -969,7 +969,7 @@ function viewShop() {
   const staples = all.filter(i => i.staple).sort((a, b) => a.title.localeCompare(b.title));
   const onList = new Set(now.map(i => i.title.trim().toLowerCase()));
   const at = addStore();
-  let h = shopTabs() + storeChips() + quickBar(at ? `Add to buy at ${at}. Commas add several` : 'Add to the shop. Commas add several', 'shopIn', false);
+  let h = shopTabs() + storeChips() + quickBar(at ? `Add for ${at}` : 'Add items, commas for several', 'shopIn', false);
   const reord = S.reorder ? `<div class="reord"><button data-act="up" aria-label="Move up">▲</button><button data-act="down" aria-label="Move down">▼</button></div>` : '';
   const groups = byStore(now);
   h += sec(`This week's shop (${now.length})`, now.length > 1 ? `<button class="secBtn" data-act="toggleReorder">${S.reorder ? 'Finish' : 'Reorder'}</button>` : '');
@@ -977,15 +977,17 @@ function viewShop() {
   else if (!S.reorder && groups.some(g => g.name)) h += groups.map(g => `<div class="storeHead" id="sh_${esc(storeKey(g.name))}">${esc(g.name || 'Any store')}</div>` + card(g.items.map(i => itemRow(i)))).join('');
   else h += card(now.map(i => itemRow(i, { right: reord })));
   const trips = activeItems().filter(i => i.trip && i.listId === l.id && matchesFilter(i)).sort(sortByDate);
-  h += sec('Shopping trips', `<button class="secBtn" data-act="planTrip">+ Plan a trip</button>`);
+  // The button sits on the left under the trips, so the + button never covers it.
+  h += sec('Shopping trips');
   h += trips.length ? card(trips.map(i => itemRow(i, { rel: true, right: `<button class="rowBtn" data-act="editTrip">Edit</button>` })))
     : `<div class="hint">Plan a day to go shopping, e.g. Woolworths tomorrow. It shows in Planner.</div>`;
+  h += `<div class="leftBtn"><button class="btn light sm" data-act="planTrip">+ Plan a trip</button></div>`;
   h += sec('Regular items', `<button class="secBtn" data-act="toggleStapleEdit">${S.stapleEdit ? 'Finish' : 'Edit'}</button>`);
   const chip = s => `<button class="staple ${onList.has(s.title.trim().toLowerCase()) ? 'onlist' : ''}" data-act="${S.stapleEdit ? 'editStaple' : 'addStaple'}" data-id="${esc(s.id)}">${esc(s.title)}${S.stapleEdit ? '<span class="x">✎</span>' : ''}</button>`;
   const sg = byStore(staples); const named = sg.some(g => g.name);
   h += staples.length ? `<div class="card staplesCard">${sg.map(g => `${named ? `<div class="stapleHead">${esc(g.name || 'Any store')}</div>` : ''}<div class="staples">${g.items.map(chip).join('')}</div>`).join('')}</div>`
     : `<div class="card"><div class="staples"><span class="note">Add the things you buy often. They never get ticked off.</span></div></div>`;
-  h += quickBar(at ? `New regular item at ${at}, e.g. Milk` : 'New regular item, e.g. Milk', 'stapleIn', false);
+  h += quickBar(at ? `Regular item for ${at}` : 'New regular item, e.g. Milk', 'stapleIn', false);
   h += `<div class="hint">${S.stapleEdit ? 'Tap a regular item to rename it, change its store or delete it.' : "Tap a regular item to put it on this week's shop. Green ones are already on it. To set an item's store, tap the item (for regular items, tap Edit first)."}</div>`;
   h += doneSection(all.filter(i => !i.staple), 'shop', `<button class="secBtn" data-act="clearShopDone">Clear</button>`);
   return h;

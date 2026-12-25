@@ -33,7 +33,7 @@ input, select, textarea { font: inherit; color: var(--ink); }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
 .banner { margin-top: 8px; font-size: 13px; padding: 6px 10px; border-radius: 10px; background: #F6EDB0; }
 
-#main { padding: 8px 12px calc(var(--navH) + var(--safeB) + 90px); max-width: 720px; margin: 0 auto; }
+#main { padding: 8px 12px calc(var(--navH) + var(--safeB) + 120px); max-width: 720px; margin: 0 auto; }
 #nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 20; display: flex;
   background: rgba(255,255,255,0.97); border-top: 1px solid var(--line);
   padding-bottom: var(--safeB); height: calc(var(--navH) + var(--safeB)); }
@@ -285,3 +285,6 @@ h2.sec.overdue { color: var(--danger); }
 .step.on .stxt { color: var(--ink3); text-decoration: line-through; }
 .ckBar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 2px 0; font-size: 14px; color: var(--ink2); }
 .ckBar .secBtn + .secBtn { margin-left: 8px; }
+/* 1.19: long placeholders end in … instead of being cut, and buttons clear of the + button */
+.quick input { text-overflow: ellipsis; }
+.leftBtn { margin: 8px 0 4px; }
