@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.15';
+const APP_VERSION = '1.16';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -643,6 +643,8 @@ function itemRow(it, opts = {}) {
     meta.push(`<span class="need">Date needed${it.lastDate ? ' for ' + (parseYmd(it.lastDate).getFullYear() + 1) : ''}</span>`);
   }
   if (l?.kind === 'birthday' && it.birthYear && it.date) meta.push(`<span>Turns ${parseYmd(it.date).getFullYear() - it.birthYear}</span>`);
+  // Birthdays and feasts always come back each year; say so on each one.
+  if ((l?.kind === 'birthday' || l?.kind === 'feast') && !it.done && !it.logOf) meta.push('<span>↻ yearly</span>');
   if (it.repeat && it.repeat.type && it.repeat.type !== 'none' && l?.kind !== 'birthday' && l?.kind !== 'feast' && !it.done) meta.push(`<span>↻ ${esc(repName(it.repeat).replace('Every ', '').replace('Set days of the week', daysLabel(it.repeat.days)))}</span>`);
   if (opts.showList && l) meta.push(`<span>${esc(l.icon || '')} ${esc(l.name)}</span>`);
   if (opts.showList && l?.kind === 'shopping' && !it.trip && itemStore(it)) meta.push(`<span>🏪 ${esc(itemStore(it))}</span>`);
