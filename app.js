@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.20';
+const APP_VERSION = '1.21';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -1129,16 +1129,29 @@ function openRecipe(r, isNew = false) {
         <div class="addRow"><input type="url" id="rcLink" placeholder="Paste a recipe link" inputmode="url"><button type="button" class="btn light sm" data-x="addLink">Add</button></div></div>
       <div class="field"><label>Ingredients for a week's batch</label>
         ${d.ingredients.map(g => `<div class="ingRow" data-ing="${esc(g.id)}"><input class="ingN" value="${esc(g.name)}" placeholder="Ingredient"><input class="ingQ" value="${esc(g.qty)}" placeholder="Amount"><button type="button" class="iconBtn" data-x="delIng" data-id="${esc(g.id)}" aria-label="Remove">×</button></div>`).join('')}
-        <div class="ingRow add"><input class="ingN" id="rcIngN" placeholder="Add ingredient, e.g. Chicken thighs"><input class="ingQ" id="rcIngQ" placeholder="e.g. 1.5 kg"><button type="button" class="iconBtn" data-x="addIng" aria-label="Add">+</button></div></div>
+        <div class="ingRow add"><input class="ingN" id="rcIngN" placeholder="Add ingredient, e.g. Chicken thighs" autocomplete="off"><input class="ingQ" id="rcIngQ" placeholder="e.g. 1.5 kg"><button type="button" class="iconBtn" data-x="addIng" aria-label="Add">+</button></div>
+        <div id="rcSug" class="sugs"></div></div>
       <div class="field"><label>Notes</label><textarea id="rcNotes" rows="3" placeholder="Method, changes you make, serves how many">${esc(d.notes)}</textarea></div>
       <div class="field"><label>Last cooked</label><div class="addRow"><input type="date" id="rcCooked" value="${esc(d.lastCooked || '')}"><button type="button" class="btn light sm" data-x="cookedToday">Today</button></div></div>
       <div class="btns"><button class="btn" data-x="save">Save</button><button class="btn light" data-x="toShop">Add to shop</button></div>
       ${isNew ? '' : '<div class="btns"><button class="btn danger" data-x="delete">Delete recipe</button></div>'}`;
     if (focus) { const f = $('#sheet').querySelector(focus); f && f.focus(); }
   };
+  // Regular items that match what's typed show under the box with their store; picking one links it.
+  let link = null;
+  const sugs = () => {
+    const box = $('#rcSug'); const inp = $('#rcIngN'); if (!box || !inp) return;
+    const q = inp.value.trim().toLowerCase();
+    if (link && (S.items.get(link)?.title || '').trim().toLowerCase() !== q) link = null;
+    if (q.length < 2 || link) { box.innerHTML = ''; return; }
+    const m = regularItems().filter(s => s.title.toLowerCase().includes(q))
+      .sort((a, b) => (b.title.toLowerCase().startsWith(q) ? 1 : 0) - (a.title.toLowerCase().startsWith(q) ? 1 : 0) || a.title.localeCompare(b.title)).slice(0, 4);
+    box.innerHTML = m.map(s => `<button type="button" class="sug" data-x="sug" data-id="${esc(s.id)}">${esc(s.title)}${itemStore(s) ? ` <small>· ${esc(itemStore(s))}</small>` : ''}</button>`).join('');
+  };
   const addIng = () => {
     const n = $('#rcIngN').value.trim(); if (!n) return false;
-    d.ingredients.push({ id: uid(8), name: n, qty: $('#rcIngQ').value.trim() });
+    d.ingredients.push({ id: uid(8), name: n, qty: $('#rcIngQ').value.trim(), ...(link ? { staple: link, linkName: n } : {}) });
+    link = null;
     return true;
   };
   const addLink = () => {
@@ -1171,7 +1184,7 @@ function openRecipe(r, isNew = false) {
   openSheet('', () => draw(isNew ? '#rcIngN' : null));
   sheetOnClose = () => autosave(true);
   const sheet = $('#sheet');
-  sheet.oninput = () => { clearTimeout(timer); timer = setTimeout(() => autosave(false), 800); };
+  sheet.oninput = e => { if (e?.target?.id === 'rcIngN') sugs(); clearTimeout(timer); timer = setTimeout(() => autosave(false), 800); };
   sheet.onkeydown = e => {
     if (e.key !== 'Enter') return;
     if (e.target.id === 'rcIngN' || e.target.id === 'rcIngQ') { e.preventDefault(); grab(); if (addIng()) { draw('#rcIngN'); autosave(); } }
@@ -1182,6 +1195,7 @@ function openRecipe(r, isNew = false) {
     const x = b.dataset.x; if (!x) return;
     if (x === 'close') { closeSheet(); return; }
     grab();
+    if (x === 'sug') { const s = S.items.get(b.dataset.id); if (s) { $('#rcIngN').value = s.title; link = s.id; sugs(); $('#rcIngQ')?.focus(); } return; }
     if (x === 'addIng') { if (addIng()) { draw('#rcIngN'); autosave(); } }
     if (x === 'delIng') { d.ingredients = d.ingredients.filter(g => g.id !== b.dataset.id); draw(); }
     if (x === 'addLink') { if (addLink()) draw('#rcLink'); }
@@ -1199,6 +1213,14 @@ function openRecipe(r, isNew = false) {
     }
   };
 }
+// Regular shopping items, used to suggest ingredients and to know their store.
+const regularItems = () => activeItems().filter(i => i.staple && byName(i.listId)?.kind === 'shopping');
+// The store an ingredient is bought at: from the regular item it was linked to, or one with the same name.
+function ingStore(g) {
+  const linked = g.staple && g.linkName === g.name && S.items.get(g.staple);
+  const s = (linked && linked.staple && !linked.done ? linked : null) || regularItems().find(x => normSec(x.title) === normSec(g.name));
+  return s ? itemStore(s) || '' : '';
+}
 function openAddToShop(r) {
   const l = shopList();
   if (!l) { toast('Make a list with the type Shopping first'); return; }
@@ -1212,8 +1234,8 @@ function openAddToShop(r) {
     const n = [...pick.values()].filter(Boolean).length;
     $('#sheet').innerHTML = `<div class="sheetHead"><h3>Add to shop</h3><button class="iconBtn" data-x="close">✕</button></div>
       <p class="note">${esc(r.name)}. Untick anything you already have.</p>
-      <div class="field"><label>Store (optional)</label><select id="atsStore"><option value="" ${at ? '' : 'selected'}>Any store</option>${storeNames().map(z => `<option value="${esc(z)}" ${normStore(z) === normStore(at) ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></div>
-      <div class="card">${ings.map(g => `<label class="pickRow"><input type="checkbox" data-g="${esc(g.id)}" ${pick.get(g.id) ? 'checked' : ''}><span>${esc(g.name)}${g.qty ? ` <small>${esc(g.qty)}</small>` : ''}${have(g) ? ' <small class="onlistTag">already on the shop</small>' : ''}</span></label>`).join('')}</div>
+      <div class="field"><label>${ings.some(g => ingStore(g)) ? 'Store for the rest (optional)' : 'Store (optional)'}</label><select id="atsStore"><option value="" ${at ? '' : 'selected'}>Any store</option>${storeNames().map(z => `<option value="${esc(z)}" ${normStore(z) === normStore(at) ? 'selected' : ''}>${esc(z)}</option>`).join('')}</select></div>
+      <div class="card">${ings.map(g => `<label class="pickRow"><input type="checkbox" data-g="${esc(g.id)}" ${pick.get(g.id) ? 'checked' : ''}><span>${esc(g.name)}${g.qty ? ` <small>${esc(g.qty)}</small>` : ''}${ingStore(g) ? ` <small class="storeTag">· ${esc(ingStore(g))}</small>` : ''}${have(g) ? ' <small class="onlistTag">already on the shop</small>' : ''}</span></label>`).join('')}</div>
       <div class="btns"><button class="btn light sm" data-x="all">Tick all</button><button class="btn light sm" data-x="none">Untick all</button></div>
       <div class="btns"><button class="btn" data-x="add" ${n ? '' : 'disabled'}>${n ? `Add ${n} to shop` : 'Nothing ticked'}</button></div>
       <div class="btns"><button class="btn light" data-x="back">Back to recipe</button></div>`;
@@ -1233,10 +1255,10 @@ function openAddToShop(r) {
     if (x === 'add') {
       const chosen = ings.filter(g => pick.get(g.id));
       if (!chosen.length) return;
-      const added = chosen.map((g, k) => newItem({ listId: l.id, title: ingLine(g), notes: `For ${r.name}`, order: Date.now() + k, ...(at ? { store: at } : {}) }));
+      const added = chosen.map((g, k) => { const st = ingStore(g) || at; return newItem({ listId: l.id, title: ingLine(g), notes: `For ${r.name}`, order: Date.now() + k, ...(st ? { store: st } : {}) }); });
       added.forEach(saveItem);
       closeSheet(); S.view = 'shop'; S.shopTab = 'list'; render();
-      toast(`Added ${added.length} to the shop${at ? ' at ' + at : ''}`, () => { added.forEach(i => deleteItem(i.id)); render(); });
+      toast(`Added ${added.length} to the shop${at && !chosen.some(g => ingStore(g)) ? ' at ' + at : ''}`, () => { added.forEach(i => deleteItem(i.id)); render(); });
     }
   };
 }
@@ -1345,7 +1367,7 @@ let ignorePop = false;
 function segHtml(name, opts, val) {
   return `<div class="seg" data-seg="${name}">${opts.map(([v, label, color]) => `<button type="button" data-v="${esc(v)}" class="${v === val ? 'on' : ''}">${color ? `<i class="dot" style="background:${color}"></i>` : ''}${esc(label)}</button>`).join('')}</div>`;
 }
-function openEditor(it, isNew = false) {
+function openEditor(it, isNew = false, restored = false) {
   const p = people();
   const ls = sortedLists();
   let draft = JSON.parse(JSON.stringify(it));
@@ -1356,6 +1378,7 @@ function openEditor(it, isNew = false) {
     const k = kindOf();
     const rep = draft.repeat?.type || 'none';
     const html = `<div class="sheetHead"><h3>${isNew ? 'New item' : 'Edit item'}</h3><button class="iconBtn" data-x="close">✕</button></div>
+    ${restored ? '<div class="draftNote"><span>Draft kept</span><button class="linkBtn" data-x="discard">Discard</button></div>' : ''}
     <div class="field"><div class="edq"><div class="qhl" id="edTitle_hl" aria-hidden="true"></div><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}" autocomplete="off"></div><div class="qchips" id="edTitle_chips"></div></div>
     ${draft.staple ? '' : `<div class="field"><label>Who it's for</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
     ${k === 'shopping' ? `<div class="field"><label>Store (optional)</label><select id="edStore"><option value="" ${itemStore(draft) ? '' : 'selected'}>Any store</option>${storeNames().map(n => `<option value="${esc(n)}" ${normStore(n) === normStore(itemStore(draft)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new">New store…</option></select></div>` : `<div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>`}
@@ -1382,7 +1405,7 @@ function openEditor(it, isNew = false) {
   };
   // The title box reads dates, times, repeats, priority and @names as you type, like quick add.
   // It only starts once the title is typed in, so opening an item never changes it.
-  const EQ = {}; let touched = false;
+  const EQ = {}; let touched = !!restored;
   const kept = { date: draft.date, time: draft.time, rep: null };
   const auto = { date: false, time: false, rep: false };
   // Shows a typed repeat in the Repeat box while typing; puts the box back if the words go.
@@ -1454,6 +1477,15 @@ function openEditor(it, isNew = false) {
     document.querySelectorAll('[data-cl]').forEach(el => { draft.checklist[+el.dataset.cl].done = el.checked; });
   };
   openSheet('', () => draw());
+  // A new item closed by Back or ✕ keeps what was typed on this phone, and the next + opens it again.
+  let saved = false;
+  if (isNew) sheetOnClose = () => {
+    if (saved || S.items.has(draft.id)) { LS.del('itemDraft'); return; }
+    try { grab(); } catch (e) { /* the sheet is already gone */ }
+    for (const t of pasteLines(document.getElementById('clNew')?.value)) draft.checklist.push({ id: uid(6), text: t, done: false });
+    if ((draft.title || '').trim() || (draft.notes || '').trim() || draft.checklist.length) LS.set('itemDraft', JSON.stringify(draft));
+    else LS.del('itemDraft');
+  };
   const sheet = $('#sheet');
   sheet.oninput = e => { if (e.target.id === 'edTitle') { touched = true; readTitle(); } };
   sheet.addEventListener('scroll', e => { if (e.target.id === 'edTitle') { const hl = document.getElementById('edTitle_hl'); if (hl) hl.scrollLeft = e.target.scrollLeft; } }, true);
@@ -1489,7 +1521,8 @@ function openEditor(it, isNew = false) {
     if (x === 'close') closeSheet();
     if (x === 'noDate') { grab(); EQ.noDate = true; auto.date = false; draft.date = null; draft.time = null; draft.endDate = null; draw(); }
     if (x === 'clAdd') { grab(); for (const t of pasteLines($('#clNew').value)) draft.checklist.push({ id: uid(6), text: t, done: false }); draw(); setTimeout(() => $('#clNew')?.focus(), 30); }
-    if (x === 'save') { if (commit()) { closeSheet(); toast(isNew ? 'Added' : 'Saved'); } }
+    if (x === 'save') { if (commit()) { saved = true; if (isNew) LS.del('itemDraft'); closeSheet(); toast(isNew ? 'Added' : 'Saved'); } }
+    if (x === 'discard') { saved = true; LS.del('itemDraft'); closeSheet(); setTimeout(newFromFab, 30); }
     if (x === 'delete') { closeSheet(); removeItem(S.items.get(it.id) || it); }
     // Keep anything changed in the sheet, then tick.
     if (x === 'tick' || x === 'untick') {
@@ -2131,6 +2164,19 @@ function calMove(dir) {
   const d = new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 1 + dir, 1);
   S.calMonth = ymd(d).slice(0, 7); S.calDay = null; render();
 }
+// The + button: opens a kept draft if there is one, else a new item for where you are.
+function newFromFab() {
+  const dr = LS.get('itemDraft');
+  if (dr) {
+    try { const d = JSON.parse(dr); if (d && d.id) { if (d.listId && !byName(d.listId)) d.listId = null; d.checklist = d.checklist || []; openEditor(d, true, true); return; } } catch (e) { /* a broken draft is dropped */ }
+    LS.del('itemDraft');
+  }
+  let listId = S.view === 'list' && byName(S.listId) ? S.listId : defaultListId();
+  if (S.view === 'shop') listId = shopList()?.id || null;
+  const kind = byName(listId)?.kind;
+  const at = S.view === 'shop' ? addStore() : '';
+  openEditor(newItem({ listId, date: S.view === 'today' && !noDateKind(kind) ? todayStr() : null, ...(at ? { store: at } : {}) }), true);
+}
 function navTo(view, listId) {
   const was = S.view;
   S.view = view; S.listId = listId || null; S.reorder = false; S.listEdit = false;
@@ -2145,13 +2191,7 @@ function navTo(view, listId) {
 function bind() {
   $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) navTo(b.dataset.view); };
   $('#chips').onclick = e => { const b = e.target.closest('[data-filter]'); if (b) { S.filter = b.dataset.filter; LS.set('filter', S.filter); render(); } };
-  $('#fab').onclick = () => {
-    let listId = S.view === 'list' && byName(S.listId) ? S.listId : defaultListId();
-    if (S.view === 'shop') listId = shopList()?.id || null;
-    const kind = byName(listId)?.kind;
-    const at = S.view === 'shop' ? addStore() : '';
-    openEditor(newItem({ listId, date: S.view === 'today' && !noDateKind(kind) ? todayStr() : null, ...(at ? { store: at } : {}) }), true);
-  };
+  $('#fab').onclick = () => newFromFab();
   $('#searchBtn').onclick = openSearch;
   $('#settingsBtn').onclick = openSettings;
   $('#sheetBack').onclick = () => closeSheet();

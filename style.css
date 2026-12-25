@@ -304,3 +304,9 @@ h2.sec.overdue { color: var(--danger); }
 .calCover { font-size: 9px; line-height: 1; color: var(--ink2); font-weight: 600; letter-spacing: 0.2px; }
 .calDots { display: flex; gap: 3px; min-height: 7px; }
 .calDots i { width: 7px; height: 7px; border-radius: 50%; display: block; }
+/* 1.21: New item draft note, and ingredient suggestions from regular items */
+.draftNote { display: flex; justify-content: space-between; align-items: center; background: var(--line); border-radius: 10px; padding: 6px 12px; margin: 0 0 8px; font-size: 14px; color: var(--ink2); }
+.sugs { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+.sugs:empty { display: none; }
+.sug { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 7px 12px; font: inherit; font-size: 14px; color: var(--ink); min-height: 36px; }
+.sug small, .storeTag { color: var(--ink2); }
