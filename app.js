@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.17';
+const APP_VERSION = '1.18';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -711,52 +711,41 @@ function quickBar(placeholder, id = 'quickIn', preview = true) {
 }
 
 // ---------- views ----------
+// Planner: one tab for overdue, the next week by day, then the year ahead by month.
+// (Today and Upcoming were two tabs until 1.18; the view is still called 'today' inside.)
 function viewToday() {
   const t = todayStr();
-  const end = addDays(t, 3);
-  const bdayEnd = addDays(t, 7);
-  // Birthdays show a week ahead, everything else 3 days ahead.
-  const items = activeItems().filter(i => !i.staple && i.date && inLiveList(i) && matchesFilter(i)
-    && (i.date <= end || (byName(i.listId)?.kind === 'birthday' && i.date <= bdayEnd))).sort(sortByDate);
-  const groups = new Map([['Overdue', []], ['Today', []]]);
+  const weekEnd = addDays(t, 6);
+  const limit = addDays(t, 400);
+  const items = activeItems().filter(i => !i.staple && i.date && i.date <= limit && inLiveList(i) && matchesFilter(i)).sort(sortByDate);
+  const days = new Map([['Overdue', []], ['Today', []]]);
+  const months = new Map();
   for (const it of items) {
-    let k;
-    if (it.date < t && it.endDate && it.endDate >= t) k = 'Today';
-    else if (it.date < t) k = 'Overdue';
-    else if (it.date === t) k = 'Today';
-    else if (it.date === addDays(t, 1)) k = 'Tomorrow';
-    else k = fmtDate(it.date);
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(it);
+    if (it.date < t && it.endDate && it.endDate >= t) { days.get('Today').push(it); continue; }
+    if (it.date < t) { days.get('Overdue').push(it); continue; }
+    if (it.date <= weekEnd) {
+      const k = it.date === t ? 'Today' : it.date === addDays(t, 1) ? 'Tomorrow' : fmtDate(it.date);
+      if (!days.has(k)) days.set(k, []);
+      days.get(k).push(it); continue;
+    }
+    const d = parseYmd(it.date); const now = parseYmd(t);
+    const k = d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear() ? `Later in ${MONTHS_LONG[d.getMonth()]}` : `${MONTHS_LONG[d.getMonth()]} ${d.getFullYear()}`;
+    if (!months.has(k)) months.set(k, []);
+    months.get(k).push(it);
   }
-  let h = filterNote() + quickBar('Add for today, e.g. "Bins tonight" or "Sat cover"');
+  let h = filterNote() + quickBar('Add for today, or type a day: "Bins tonight", "Sat cover"');
   h += `<div class="hint">Add a day or date to plan ahead: "fri", "5 jan", "12/3", "every 3 weeks". ${defaultListId() ? `It goes to ${esc(byName(defaultListId()).name)} unless you pick another list.` : 'It goes in no list and shows by its date, unless you pick a list.'} Tap the name button to make it someone's, or type @pav or @chloe.</div>`;
   const fresh = allItems().filter(i => i.done && isFresh(i));
   if (fresh.length) h += `<div class="noticeCard fresh"><span>${esc(ownerName(partner()))} ticked off ${fresh.length} thing${fresh.length > 1 ? 's' : ''} since you last looked</span><button data-act="seeDone">See</button></div>`;
-  if (!items.length) h += `<div class="empty">Nothing due today or in the next 3 days${S.filter !== 'all' ? ` for ${esc(ownerName(S.filter))}` : ''}.</div>`;
-  for (const [k, arr] of groups) if (arr.length) h += sec(k, '', k === 'Overdue' ? 'overdue' : '') + card(arr.map(i => itemRow(i, { showList: true })));
   const need = activeItems().filter(i => i.dateNeeded && inLiveList(i));
   if (need.length) h += `<div class="noticeCard"><span>${need.length} feast${need.length > 1 ? 's need' : ' needs'} next year's date</span><button data-act="goList" data-id="${esc(need[0].listId)}">Open</button></div>`;
+  if (!items.length) return h + `<div class="empty">Nothing with a date yet${S.filter !== 'all' ? ` for ${esc(ownerName(S.filter))}` : ''}.</div>`;
+  if (!days.get('Overdue').length && !days.get('Today').length) h += sec('Today') + `<div class="empty">Nothing due today.</div>`;
+  for (const [k, arr] of days) if (arr.length) h += sec(k, '', k === 'Overdue' ? 'overdue' : '') + card(arr.map(i => itemRow(i, { showList: true })));
+  for (const [k, arr] of months) h += sec(k) + card(arr.map(i => itemRow(i, { showList: true, rel: true })));
   return h;
 }
-function viewUpcoming() {
-  const t = todayStr();
-  const limit = addDays(t, 400);
-  const items = activeItems().filter(i => !i.staple && i.date && (i.endDate || i.date) >= t && i.date <= limit && inLiveList(i) && matchesFilter(i)).sort(sortByDate);
-  let h = filterNote();
-  const need = activeItems().filter(i => i.dateNeeded && inLiveList(i));
-  if (need.length) h += `<div class="noticeCard"><span>${need.length} feast${need.length > 1 ? 's need' : ' needs'} next year's date</span><button data-act="goList" data-id="${esc(need[0].listId)}">Open</button></div>`;
-  if (!items.length) return h + '<div class="empty">Nothing with a date coming up.</div>';
-  const groups = new Map();
-  for (const it of items) {
-    const d = parseYmd(it.date);
-    const k = `${MONTHS_LONG[d.getMonth()]} ${d.getFullYear()}`;
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(it);
-  }
-  for (const [k, arr] of groups) h += sec(k) + card(arr.map(i => itemRow(i, { showList: true, rel: true })));
-  return h;
-}
+const viewUpcoming = viewToday;
 // Your own order of lists. Saved in each list's order field, so both phones show the same order.
 function saveListOrder(ids) {
   const first = ids.map(byName).filter(Boolean);
@@ -831,7 +820,7 @@ function viewLoose() {
   const act = all.filter(i => !i.done && matchesFilter(i)).sort(sortByDate);
   let h = `<div class="sheetHead" style="margin-top:8px"><h3>📥 No list</h3></div>` + filterNote();
   h += quickBar('Add with no list');
-  h += `<div class="hint">Items not in any list. Dated ones also show in Upcoming. Open one to move it to a list.</div>`;
+  h += `<div class="hint">Items not in any list. Dated ones also show in Planner. Open one to move it to a list.</div>`;
   h += card(act.map(i => itemRow(i)), 'Nothing here.');
   h += doneSection(all, '__none');
   return h;
@@ -912,7 +901,7 @@ function shopTabs() {
 }
 // Chips that pick the store new items are added at. Any store means no store.
 const storeKey = s => normStore(s).replace(/[^a-z0-9]/g, '') || 'any';
-// A planned shopping trip is a dated task in the shopping list. It shows in Today and Upcoming,
+// A planned shopping trip is a dated task in the shopping list. It shows in Planner,
 // is not a thing to buy, and ticking it never touches the shopping items.
 const tripTitle = st => (st ? `Shop at ${st}` : 'Shopping trip');
 function goShop(store) {
@@ -931,7 +920,7 @@ function openTrip(trip) {
   const p = people();
   const draw = () => {
     $('#sheet').innerHTML = `<div class="sheetHead"><h3>${isNew ? 'Plan a shopping trip' : 'Shopping trip'}</h3><button class="iconBtn" data-x="close">✕</button></div>
-      <p class="note">It shows in Today and Upcoming on its day. Ticking it off marks the trip done. The shopping items stay until you tick them.</p>
+      <p class="note">It shows in Planner on its day. Ticking it off marks the trip done. The shopping items stay until you tick them.</p>
       <div class="field"><label>Store (optional)</label><select id="trStore"><option value="" ${d.store ? '' : 'selected'}>Any store</option>${storeNames().map(z => `<option value="${esc(z)}" ${normStore(z) === normStore(d.store) ? 'selected' : ''}>${esc(z)}</option>`).join('')}<option value="__new">New store…</option></select></div>
       <div class="field"><label>When</label><input id="trWhen" type="text" placeholder="Type a day, e.g. tmr, sat, 5 jan" autocomplete="off" enterkeyhint="done"><input id="trDate" type="date" value="${esc(d.date || '')}" style="margin-top:8px"></div>
       <div class="field"><label>Who is going</label>${segHtml('trOwner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], d.owner)}</div>
@@ -990,7 +979,7 @@ function viewShop() {
   const trips = activeItems().filter(i => i.trip && i.listId === l.id && matchesFilter(i)).sort(sortByDate);
   h += sec('Shopping trips', `<button class="secBtn" data-act="planTrip">+ Plan a trip</button>`);
   h += trips.length ? card(trips.map(i => itemRow(i, { rel: true, right: `<button class="rowBtn" data-act="editTrip">Edit</button>` })))
-    : `<div class="hint">Plan a day to go shopping, e.g. Woolworths tomorrow. It shows in Today and Upcoming.</div>`;
+    : `<div class="hint">Plan a day to go shopping, e.g. Woolworths tomorrow. It shows in Planner.</div>`;
   h += sec('Regular items', `<button class="secBtn" data-act="toggleStapleEdit">${S.stapleEdit ? 'Finish' : 'Edit'}</button>`);
   const chip = s => `<button class="staple ${onList.has(s.title.trim().toLowerCase()) ? 'onlist' : ''}" data-act="${S.stapleEdit ? 'editStaple' : 'addStaple'}" data-id="${esc(s.id)}">${esc(s.title)}${S.stapleEdit ? '<span class="x">✎</span>' : ''}</button>`;
   const sg = byStore(staples); const named = sg.some(g => g.name);
@@ -1246,7 +1235,6 @@ function render() {
   const keepVal = keepFocus ? document.activeElement.value : null;
   let h;
   if (S.view === 'today') h = viewToday();
-  else if (S.view === 'upcoming') h = viewUpcoming();
   else if (S.view === 'lists') h = viewLists();
   else if (S.view === 'list') h = viewList(S.listId);
   else if (S.view === 'shop') h = viewShop();
@@ -1578,8 +1566,8 @@ function openSettings() {
       <div class="field"><input type="text" data-pname="${k}" value="${esc(p[k].name)}"></div>
       <div class="swatches">${Object.entries(PALETTE).map(([c, v]) => `<button class="sw ${p[k].color === c ? 'on' : ''}" title="${v[0]}" data-pc="${k}" data-c="${c}" style="background:${v[1]}"></button>`).join('')}</div></div>`).join('')}
     <div class="setCard"><h4>New items go to</h4>
-      <div class="field"><select id="setDefList"><option value="">No list (shows in Upcoming by its date)</option>${sortedLists().filter(l => l.kind !== 'shopping').map(l => `<option value="${esc(l.id)}" ${l.id === defaultListId() ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>
-      <p class="note">Used when you add from Today, Upcoming or the + button without picking a list. Typing "cover" still sends it to your cover list.</p></div>
+      <div class="field"><select id="setDefList"><option value="">No list (shows in Planner by its date)</option>${sortedLists().filter(l => l.kind !== 'shopping').map(l => `<option value="${esc(l.id)}" ${l.id === defaultListId() ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>
+      <p class="note">Used when you add from Planner or the + button without picking a list. Typing "cover" still sends it to your cover list.</p></div>
     <div class="setCard"><h4>Invite your partner</h4>
       ${S.demo ? '<p class="note">Invites work once the app is connected to its online database. Right now it is in demo mode.</p>' : `<p class="note">Send this link to your partner only. Anyone with it can see and change your lists.</p>
       <div class="btns"><button class="btn" data-x="share">Share invite link</button></div><p class="note" style="word-break:break-all;margin-top:8px">${esc(link)}</p>`}</div>
