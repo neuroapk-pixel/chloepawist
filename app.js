@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.21';
+const APP_VERSION = '1.22';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -2179,13 +2179,22 @@ function newFromFab() {
 }
 function navTo(view, listId) {
   const was = S.view;
-  S.view = view; S.listId = listId || null; S.reorder = false; S.listEdit = false;
+  S.view = view; S.listId = listId || null; S.reorder = false; S.listEdit = false; S.stapleEdit = false; S.modeEntry = false;
   // The phone's Back button goes from a list to Lists, and from another tab to Planner, before it leaves the app.
   if (view === 'today') { if (S.hist > 0) { ignorePop = true; history.go(-S.hist); S.hist = 0; } }
   else if (view === 'list' && was !== 'list') { history.pushState({ list: true }, ''); S.hist++; }
   else if (view !== 'list' && was === 'today') { history.pushState({ tab: true }, ''); S.hist++; }
   else if (view !== 'list' && was === 'list') history.replaceState({ tab: true }, '');
   render(); window.scrollTo(0, 0);
+}
+
+// Edit and Reorder modes add one Back step, so the phone's Back button leaves the mode and stays on the tab.
+const inMode = () => !!(S.reorder || S.listEdit || S.stapleEdit);
+function setMode(key, on) {
+  S[key] = on;
+  if (inMode() && !S.modeEntry) { history.pushState({ mode: true }, ''); S.hist++; S.modeEntry = true; }
+  else if (!inMode() && S.modeEntry) { S.modeEntry = false; S.hist = Math.max(0, S.hist - 1); ignorePop = true; history.back(); }
+  render();
 }
 
 function bind() {
@@ -2212,12 +2221,12 @@ function bind() {
     if (a === 'newList') openListEditor(null);
     if (a === 'editList') openListEditor(byName(b.dataset.id));
     if (a === 'toggleDone') { S.showDone[b.dataset.key] = !S.showDone[b.dataset.key]; render(); }
-    if (a === 'toggleReorder') { S.reorder = !S.reorder; render(); }
+    if (a === 'toggleReorder') setMode('reorder', !S.reorder);
     if (a === 'resetChecklist') resetChecklist(b.dataset.id);
     if (a === 'addMany') openAddMany(b.dataset.id);
-    if (a === 'toggleListEdit') { S.listEdit = !S.listEdit; render(); }
+    if (a === 'toggleListEdit') setMode('listEdit', !S.listEdit);
     if (a === 'listUp' || a === 'listDown') moveList(b.dataset.id, a === 'listUp' ? 'up' : 'down');
-    if (a === 'toggleStapleEdit') { S.stapleEdit = !S.stapleEdit; render(); }
+    if (a === 'toggleStapleEdit') setMode('stapleEdit', !S.stapleEdit);
     if (a === 'moreDone') { S.doneLimit = (S.doneLimit || 150) + 150; render(); }
     if (a === 'addStaple') {
       const st = S.items.get(b.dataset.id); const sl = shopList();
@@ -2290,9 +2299,10 @@ function bind() {
     // which made Back leave the app.
     if (!$('#sheetWrap').classList.contains('hidden')) { closeSheet(true); return; }
     S.hist = Math.max(0, S.hist - 1);
+    if (S.modeEntry) { S.modeEntry = false; S.reorder = false; S.listEdit = false; S.stapleEdit = false; render(); return; }
     if (S.view === 'list' && S.hist > 0) { S.view = 'lists'; S.listId = null; S.reorder = false; render(); return; }
     if (S.view !== 'today') {
-      S.view = 'today'; S.listId = null; S.reorder = false; S.listEdit = false;
+      S.view = 'today'; S.listId = null; S.reorder = false; S.listEdit = false; S.stapleEdit = false;
       if (S.hist > 0) { ignorePop = true; history.go(-S.hist); S.hist = 0; }
       render();
     }
