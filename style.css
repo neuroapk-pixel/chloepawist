@@ -288,3 +288,19 @@ h2.sec.overdue { color: var(--danger); }
 /* 1.19: long placeholders end in … instead of being cut, and buttons clear of the + button */
 .quick input { text-overflow: ellipsis; }
 .leftBtn { margin: 8px 0 4px; }
+/* 1.20: month calendar in Planner */
+.calHead { display: flex; align-items: center; gap: 8px; margin: 12px 0 6px; }
+.calHead b { flex: 1; text-align: center; font-size: 17px; }
+.calHead .iconBtn { width: 44px; height: 40px; font-size: 24px; }
+.calGrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; background: var(--card); border-radius: 14px; padding: 6px; border: 1px solid var(--line); touch-action: pan-y; }
+.calW { text-align: center; font-size: 11px; color: var(--ink3); padding: 2px 0 4px; }
+.calCell { position: relative; min-height: 50px; border: none; background: none; border-radius: 10px; padding: 4px 2px; display: flex; flex-direction: column; align-items: center; gap: 2px; font: inherit; color: var(--ink); }
+.calCell.blank { visibility: hidden; }
+.calCell.past { color: var(--ink3); }
+.calCell.today .calN { background: var(--ink); color: #fff; border-radius: 999px; min-width: 24px; }
+.calCell.sel { box-shadow: inset 0 0 0 2px var(--accent); }
+.calCell.cover { background: rgba(120, 140, 160, 0.13); }
+.calN { font-size: 14px; line-height: 24px; padding: 0 4px; }
+.calCover { font-size: 9px; line-height: 1; color: var(--ink2); font-weight: 600; letter-spacing: 0.2px; }
+.calDots { display: flex; gap: 3px; min-height: 7px; }
+.calDots i { width: 7px; height: 7px; border-radius: 50%; display: block; }

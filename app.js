@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.19';
+const APP_VERSION = '1.20';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -171,6 +171,7 @@ const S = {
   loaded: new Set(), view: 'today', listId: null, reorder: false, listEdit: false, dragging: false, showDone: {},
   demo: !window.CP_CONFIG?.firebase, online: navigator.onLine, housekept: '', recipes: new Map(), shopTab: 'list', addStore: LS.get('addStore') || '',
   trash: [], qOwner: {}, since: null,
+  planMode: LS.get('planMode') === 'month' ? 'month' : 'list', calMonth: null, calDay: null, hist: 0,
 };
 
 function people() {
@@ -733,7 +734,8 @@ function viewToday() {
     if (!months.has(k)) months.set(k, []);
     months.get(k).push(it);
   }
-  let h = filterNote() + quickBar('Add, e.g. "Bins tonight"');
+  if (S.planMode === 'month') return viewMonth();
+  let h = planSwitch() + filterNote() + quickBar('Add, e.g. "Bins tonight"');
   h += `<div class="hint">Add a day or date to plan ahead: "fri", "5 jan", "12/3", "every 3 weeks". ${defaultListId() ? `It goes to ${esc(byName(defaultListId()).name)} unless you pick another list.` : 'It goes in no list and shows by its date, unless you pick a list.'} Tap the name button to make it someone's, or type @pav or @chloe.</div>`;
   const fresh = allItems().filter(i => i.done && isFresh(i));
   if (fresh.length) h += `<div class="noticeCard fresh"><span>${esc(ownerName(partner()))} ticked off ${fresh.length} thing${fresh.length > 1 ? 's' : ''} since you last looked</span><button data-act="seeDone">See</button></div>`;
@@ -746,6 +748,59 @@ function viewToday() {
   return h;
 }
 const viewUpcoming = viewToday;
+function planSwitch() {
+  return `<div class="tabs2"><button data-act="planMode" data-mode="list" class="${S.planMode === 'month' ? '' : 'on'}">List</button><button data-act="planMode" data-mode="month" class="${S.planMode === 'month' ? 'on' : ''}">Month</button></div>`;
+}
+// The dated items on each day of a month, with repeats shown on each day they fall.
+function monthItems(ym) {
+  const first = ym + '-01'; const y = +ym.slice(0, 4); const m = +ym.slice(5, 7) - 1;
+  const last = `${ym}-${String(daysInMonth(y, m)).padStart(2, '0')}`;
+  const map = new Map();
+  const put = (d, it, extra) => { if (d < first || d > last) return; if (!map.has(d)) map.set(d, []); map.get(d).push({ it, ...extra }); };
+  for (const it of allItems()) {
+    if (it.staple || !it.date || !inLiveList(it) || !matchesFilter(it)) continue;
+    if (it.done && it.logOf && S.items.get(it.logOf)?.date === it.date) continue;
+    const end = it.endDate && it.endDate > it.date ? it.endDate : it.date;
+    if (end < first || it.date > last) { if (it.done || !(it.repeat?.type && it.repeat.type !== 'none')) continue; }
+    for (let d = it.date, n = 0; d <= end && n < 40; d = addDays(d, 1), n++) put(d, it);
+    // A repeating item has one date saved; show where it falls again this month.
+    const l = byName(it.listId);
+    if (!it.done && it.repeat?.type && it.repeat.type !== 'none' && l?.kind !== 'feast' && l?.kind !== 'birthday') {
+      const rep = { ...it.repeat }; const dom = anchorDom(it, rep); if (dom) rep.dom = dom;
+      let d = nextDate(rep, it.date);
+      for (let n = 0; d && d <= last && n < 400; n++, d = nextDate(rep, d)) put(d, it, { again: true });
+    }
+  }
+  return map;
+}
+function viewMonth() {
+  const t = todayStr();
+  const ym = S.calMonth || t.slice(0, 7);
+  const y = +ym.slice(0, 4); const m = +ym.slice(5, 7) - 1;
+  const map = monthItems(ym);
+  const day = S.calDay && S.calDay.startsWith(ym) ? S.calDay : (t.startsWith(ym) ? t : ym + '-01');
+  let h = planSwitch() + filterNote() + quickBar('Add, e.g. "Bins tonight"');
+  h += `<div class="calHead"><button class="iconBtn" data-act="calMove" data-dir="-1" aria-label="Previous month">‹</button><b>${MONTHS_LONG[m]} ${y}</b>${t.startsWith(ym) ? '' : '<button class="secBtn" data-act="calToday">This month</button>'}<button class="iconBtn" data-act="calMove" data-dir="1" aria-label="Next month">›</button></div>`;
+  // Weeks start on Monday.
+  const lead = (new Date(y, m, 1).getDay() + 6) % 7;
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push('<div class="calCell blank"></div>');
+  const order = ['pav', 'chloe', 'shared'];
+  for (let n = 1; n <= daysInMonth(y, m); n++) {
+    const d = `${ym}-${String(n).padStart(2, '0')}`;
+    const list = map.get(d) || [];
+    const live = list.filter(x => !x.it.done);
+    const owners = order.filter(o => live.some(x => (x.it.owner || 'shared') === o));
+    const cover = list.some(x => byName(x.it.listId)?.kind === 'cover');
+    const cls = ['calCell', d === t ? 'today' : '', d === day ? 'sel' : '', d < t ? 'past' : '', cover ? 'cover' : ''].join(' ');
+    cells.push(`<button class="${cls}" data-act="calDay" data-d="${d}" aria-label="${esc(fmtDate(d))}${list.length ? ', ' + list.length + ' item' + (list.length > 1 ? 's' : '') : ''}${cover ? ', cover shift' : ''}"><span class="calN">${n}</span>${cover ? '<span class="calCover">Cover</span>' : ''}<span class="calDots">${owners.map(o => `<i style="background:${ownerColor(o, true)}"></i>`).join('')}</span></button>`);
+  }
+  h += `<div class="calGrid" id="cal">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(w => `<div class="calW">${w}</div>`).join('')}${cells.join('')}</div>`;
+  const rows = (map.get(day) || []).sort((a, b) => (a.it.done ? 1 : 0) - (b.it.done ? 1 : 0) || sortByDate(a.it, b.it));
+  h += sec(day === t ? 'Today' : day === addDays(t, 1) ? 'Tomorrow' : fmtDate(day), `<button class="secBtn" data-act="calAdd" data-d="${day}">+ Add on this day</button>`);
+  h += card(rows.map(x => itemRow(x.it, { showList: true, noDoneMeta: false })), 'Nothing on this day.');
+  return h;
+}
 // Your own order of lists. Saved in each list's order field, so both phones show the same order.
 function saveListOrder(ids) {
   const first = ids.map(byName).filter(Boolean);
@@ -906,7 +961,6 @@ const storeKey = s => normStore(s).replace(/[^a-z0-9]/g, '') || 'any';
 const tripTitle = st => (st ? `Shop at ${st}` : 'Shopping trip');
 function goShop(store) {
   S.addStore = store || ''; LS.set('addStore', S.addStore); S.shopTab = 'list';
-  if (S.view === 'list') history.replaceState(null, '');
   navTo('shop');
   const el = store && document.getElementById('sh_' + storeKey(store));
   if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start' });
@@ -2072,15 +2126,24 @@ function moveItem(it, dir) {
   patchItem(arr[i].id, { order: b }); patchItem(arr[j].id, { order: a === b ? a + (dir === 'up' ? 1 : -1) : a });
   render();
 }
+function calMove(dir) {
+  const ym = S.calMonth || todayStr().slice(0, 7);
+  const d = new Date(+ym.slice(0, 4), +ym.slice(5, 7) - 1 + dir, 1);
+  S.calMonth = ymd(d).slice(0, 7); S.calDay = null; render();
+}
 function navTo(view, listId) {
-  const wasList = S.view === 'list';
+  const was = S.view;
   S.view = view; S.listId = listId || null; S.reorder = false; S.listEdit = false;
-  if (view === 'list' && !wasList) history.pushState({ list: true }, '');
+  // The phone's Back button goes from a list to Lists, and from another tab to Planner, before it leaves the app.
+  if (view === 'today') { if (S.hist > 0) { ignorePop = true; history.go(-S.hist); S.hist = 0; } }
+  else if (view === 'list' && was !== 'list') { history.pushState({ list: true }, ''); S.hist++; }
+  else if (view !== 'list' && was === 'today') { history.pushState({ tab: true }, ''); S.hist++; }
+  else if (view !== 'list' && was === 'list') history.replaceState({ tab: true }, '');
   render(); window.scrollTo(0, 0);
 }
 
 function bind() {
-  $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) { if (S.view === 'list') history.replaceState(null, ''); navTo(b.dataset.view); } };
+  $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) navTo(b.dataset.view); };
   $('#chips').onclick = e => { const b = e.target.closest('[data-filter]'); if (b) { S.filter = b.dataset.filter; LS.set('filter', S.filter); render(); } };
   $('#fab').onclick = () => {
     let listId = S.view === 'list' && byName(S.listId) ? S.listId : defaultListId();
@@ -2151,6 +2214,11 @@ function bind() {
     if (a === 'clearFilter') { S.filter = 'all'; LS.set('filter', 'all'); render(); }
     if (a === 'retryConnect') { S.connectFailed = false; render(); connect(); }
     if (a === 'seeDone') navTo('done');
+    if (a === 'planMode') { S.planMode = b.dataset.mode === 'month' ? 'month' : 'list'; LS.set('planMode', S.planMode); render(); }
+    if (a === 'calMove') calMove(+b.dataset.dir);
+    if (a === 'calToday') { S.calMonth = null; S.calDay = null; render(); }
+    if (a === 'calDay') { S.calDay = b.dataset.d; render(); }
+    if (a === 'calAdd') { const id = defaultListId(); openEditor(newItem({ listId: id, date: noDateKind(byName(id)?.kind) ? null : b.dataset.d }), true); }
     if (a === 'clearShopDone') {
       const sl = shopList(); if (!sl) return;
       const its = allItems().filter(i => isShopItem(i) && i.done && !i.staple);
@@ -2178,16 +2246,25 @@ function bind() {
   }, true);
   window.addEventListener('popstate', () => {
     if (ignorePop) { ignorePop = false; return; }
-    if (!$('#sheetWrap').classList.contains('hidden')) {
-      const a = document.activeElement;
-      if (a && $('#sheet').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !['checkbox', 'radio', 'button'].includes(a.type)) {
-        a.blur(); history.pushState({ sheet: true }, ''); return;
-      }
-      closeSheet(true); return;
+    // Back closes an open box. Nothing here adds a history entry, because Chrome skips entries added without a tap,
+    // which made Back leave the app.
+    if (!$('#sheetWrap').classList.contains('hidden')) { closeSheet(true); return; }
+    S.hist = Math.max(0, S.hist - 1);
+    if (S.view === 'list' && S.hist > 0) { S.view = 'lists'; S.listId = null; S.reorder = false; render(); return; }
+    if (S.view !== 'today') {
+      S.view = 'today'; S.listId = null; S.reorder = false; S.listEdit = false;
+      if (S.hist > 0) { ignorePop = true; history.go(-S.hist); S.hist = 0; }
+      render();
     }
-    if (S.view === 'list') { S.view = 'lists'; S.listId = null; render(); return; }
-    if (S.view !== 'today') { S.view = 'today'; render(); history.pushState({ base: true }, ''); }
   });
+  // Swipe left or right on the month to change it.
+  let sw = null;
+  document.addEventListener('touchstart', e => { sw = e.target?.closest?.('#cal') && e.touches?.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });
+  document.addEventListener('touchend', e => {
+    if (!sw || !e.changedTouches?.length) return;
+    const dx = e.changedTouches[0].clientX - sw.x; const dy = e.changedTouches[0].clientY - sw.y; sw = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) calMove(dx < 0 ? 1 : -1);
+  }, { passive: true });
   window.addEventListener('online', () => { S.online = true; render(); });
   window.addEventListener('offline', () => { S.online = false; render(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { markSeen(); if (S.loaded.size === COLLS.length) { housekeep(); render(); } } });
