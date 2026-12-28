@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.23';
+const APP_VERSION = '1.24';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -787,12 +787,19 @@ function monthItems(ym) {
   }
   return map;
 }
+// The day picked in the month view: the tapped day, else today in this month, else the 1st.
+function calSelDay() {
+  const t = todayStr(); const ym = S.calMonth || t.slice(0, 7);
+  return S.calDay && S.calDay.startsWith(ym) ? S.calDay : (t.startsWith(ym) ? t : ym + '-01');
+}
+// The date a new item gets in Planner: the picked day in the month view, otherwise today.
+const planDay = () => S.planMode === 'month' ? calSelDay() : todayStr();
 function viewMonth() {
   const t = todayStr();
   const ym = S.calMonth || t.slice(0, 7);
   const y = +ym.slice(0, 4); const m = +ym.slice(5, 7) - 1;
   const map = monthItems(ym);
-  const day = S.calDay && S.calDay.startsWith(ym) ? S.calDay : (t.startsWith(ym) ? t : ym + '-01');
+  const day = calSelDay();
   let h = planSwitch() + filterNote() + quickBar('Add, e.g. "Bins tonight"');
   h += `<div class="calHead"><button class="iconBtn" data-act="calMove" data-dir="-1" aria-label="Previous month">‹</button><b>${MONTHS_LONG[m]} ${y}</b>${t.startsWith(ym) ? '' : '<button class="secBtn" data-act="calToday">This month</button>'}<button class="iconBtn" data-act="calMove" data-dir="1" aria-label="Next month">›</button></div>`;
   // Weeks start on Monday.
@@ -2104,7 +2111,7 @@ function quickAdd(inputId) {
   const listId = quickTarget(inputId, text) || null;
   const l = byName(listId);
   const p = parseQuick(text, { ...(QA[inputId] || {}), ...(noDateKind(l?.kind) ? { noDate: true, noTime: true, noRepeat: true } : {}), sections: listSections(l) });
-  if (S.view === 'today' && !p.date && !noDateKind(l?.kind)) p.date = todayStr();
+  if (S.view === 'today' && !p.date && !noDateKind(l?.kind)) p.date = planDay();
   if (noDateKind(l?.kind)) { p.date = null; p.repeat = null; p.time = null; }
   if (p.repeat && !p.date && l?.kind !== 'birthday' && l?.kind !== 'feast') p.date = firstDue(p.repeat);
   const owner = p.owner || S.qOwner[inputId] || listOwner(listId);
@@ -2239,7 +2246,7 @@ function newFromFab() {
   if (S.view === 'shop') listId = shopList()?.id || null;
   const kind = byName(listId)?.kind;
   const at = S.view === 'shop' ? addStore() : '';
-  openEditor(newItem({ listId, date: S.view === 'today' && !noDateKind(kind) ? todayStr() : null, ...(at ? { store: at } : {}) }), true);
+  openEditor(newItem({ listId, date: S.view === 'today' && !noDateKind(kind) ? planDay() : null, ...(at ? { store: at } : {}) }), true);
 }
 function navTo(view, listId) {
   const was = S.view;
