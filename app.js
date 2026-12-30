@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.25';
+const APP_VERSION = '1.26';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -1545,7 +1545,9 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     const ev = document.getElementById('edEvery'); if (ev && r?.type === 'ndays') ev.value = String(r.n || 3);
     const un = document.getElementById('edUnit'); if (un && r?.type === 'ndays') un.value = r.unit || 'days';
   }
-  const reads = () => touched && !draft.staple && kindOf() !== 'shopping';
+  // Only a new item reads date words from its title. Editing an existing item's words never changes its date,
+  // repeat, priority, person or section; those change in their own boxes.
+  const reads = () => touched && isNew && !draft.staple && kindOf() !== 'shopping';
   function setField(f, val) {
     draft[f] = val;
     const el = document.getElementById(f === 'date' ? 'edDate' : 'edTime'); if (el) el.value = val || '';
