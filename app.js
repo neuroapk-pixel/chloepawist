@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.26';
+const APP_VERSION = '1.27';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -2346,10 +2346,25 @@ function newFromFab() {
   if (S.view === 'shop' && S.shopTab === 'recipes') { openRecipe(newRecipe(''), true); return; }
   const dr = LS.get('itemDraft');
   if (dr) {
-    try { const d = JSON.parse(dr); if (d && d.id) { if (d.listId && !byName(d.listId)) d.listId = null; d.checklist = d.checklist || []; openEditor(d, true, true); return; } } catch (e) { /* a broken draft is dropped */ }
+    try {
+      const d = JSON.parse(dr);
+      if (d && d.id) {
+        if (d.listId && !byName(d.listId)) d.listId = null;
+        // A kept draft with no list goes to the list that's open.
+        const here = S.view === 'list' && byName(S.listId);
+        if (!d.listId && here && here.kind !== 'shopping') {
+          d.listId = here.id;
+          if (!d.owner || d.owner === 'shared') d.owner = listOwner(here.id);
+          if (noDateKind(here.kind)) { d.date = null; d.time = null; d.repeat = null; }
+          if (here.kind === 'birthday' || here.kind === 'feast') d.repeat = { type: 'yearly' };
+        }
+        d.checklist = d.checklist || []; openEditor(d, true, true); return;
+      }
+    } catch (e) { /* a broken draft is dropped */ }
     LS.del('itemDraft');
   }
-  let listId = S.view === 'list' && byName(S.listId) ? S.listId : defaultListId();
+  // Inside a list, + adds to that list. In No list it adds to no list.
+  let listId = S.view === 'list' ? (byName(S.listId) ? S.listId : null) : defaultListId();
   if (S.view === 'shop') listId = shopList()?.id || null;
   const kind = byName(listId)?.kind;
   const at = S.view === 'shop' ? addStore() : '';
