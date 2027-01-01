@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.29';
+const APP_VERSION = '1.30';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -1046,7 +1046,7 @@ function viewList(id) {
   if (l.kind === 'checklist') {
     const mine = pick ? act.filter(i => inSec(l, i, pick)) : act;
     const n = mine.filter(i => i.checked).length;
-    h += `<div class="ckBar"><span>${n} of ${mine.length} ticked${pick ? ' in ' + esc(pick) : ''}</span><span><button class="secBtn" data-act="photoAdd" data-id="${esc(id)}" data-sec="${esc(pick || '')}">📷 Photo</button><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button>${n ? `<button class="secBtn" data-act="resetChecklist" data-id="${esc(id)}">Reset</button>` : ''}</span></div>`;
+    h += `<div class="ckBar"><span>${n} of ${mine.length} ticked${pick ? ' in ' + esc(pick) : ''}</span><span><button class="secBtn" data-act="photoAdd" data-id="${esc(id)}" data-sec="${esc(pick || '')}">📷 Photo</button><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button>${n || mine.some(i => (i.checklist || []).some(c => c.done)) ? `<button class="secBtn" data-act="resetChecklist" data-id="${esc(id)}">Reset</button>` : ''}</span></div>`;
   } else if (l.kind === 'longterm') h += `<div class="ckBar"><span></span><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button></div>`;
   if (l.kind === 'checklist') { const lp = photosOfSec(id, pick || ''); if (lp.length) h += `<div class="pstrip">${photoThumbs(lp, 'data-act')}</div>`; }
   // A list with sections shows each section with its items, still by date, and items with no section under Other.
@@ -1621,7 +1621,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     ${draft.staple || k === 'shopping' ? '' : `<div class="field"><label>Priority</label>${segHtml('priority', [['high', 'High'], ['normal', 'Normal'], ['low', 'Low']], draft.priority || 'normal')}</div>`}
     <div class="field"><label>Steps</label><div id="clRows">${draft.checklist.map((c, i) => `<div class="cl"><input type="checkbox" data-cl="${i}" ${c.done ? 'checked' : ''}><input type="text" data-clt="${i}" value="${esc(c.text)}"><button class="rm" data-clrm="${i}">×</button></div>`).join('')}</div>
       <div class="cl"><textarea id="clNew" rows="1" placeholder="Add a step, or paste several lines"></textarea><button class="linkBtn" data-x="clAdd">Add</button></div></div>
-    <div class="field"><label>Notes</label><textarea id="edNotes">${esc(draft.notes || '')}</textarea></div>
+    <div class="field"><label>Notes</label><textarea id="edNotes">${esc(draft.notes || '')}</textarea><button type="button" class="linkBtn" data-x="notesToSteps">Turn note lines into steps</button></div>
     <div class="field"><label>Photos</label>${(() => { const vp = viewPid && S.photos.find(p => p.id === viewPid); return vp ? `<img class="pbig" src="${vp.data}" alt=""><div class="row2"><button type="button" class="linkBtn" data-x="photoClose">Back to photos</button><button type="button" class="linkBtn" data-x="photoDel">Delete photo</button></div>` : ''; })()}<div class="pstrip">${photoThumbs(photosOfItem(draft.id), 'data-x')}<button type="button" class="pthumb padd" data-x="photoAdd" aria-label="Add a photo">📷<span>Add</span></button></div></div>
     <div class="btns"><button class="btn" data-x="save">Save</button></div>
     ${isNew ? '' : `<div class="btns">${draft.staple ? '' : `<button class="btn light" data-x="${draft.done ? 'untick' : 'tick'}">${draft.done || (k === 'checklist' && draft.checked) ? 'Untick' : 'Tick off'}</button>`}<button class="btn danger" data-x="delete">Delete</button></div>`}
@@ -1776,6 +1776,16 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     const x = b.dataset.x;
     if (x === 'close') closeSheet();
     if (x === 'noDate') { grab(); EQ.noDate = true; auto.date = false; draft.date = null; draft.time = null; draft.endDate = null; draw(); }
+    // Each line of the note becomes a step with its own tick box. Bullets, dashes, numbers and a last full stop are dropped.
+    if (x === 'notesToSteps') {
+      grab();
+      const lines = pasteLines(draft.notes).map(t => t.replace(/(?<!\.)\.$/, '').trim()).filter(Boolean);
+      if (!lines.length) { toast('Write one thing per line in Notes first'); return; }
+      for (const t of lines) draft.checklist.push({ id: uid(6), text: t, done: false });
+      draft.notes = '';
+      draw(); toast(`${lines.length} step${lines.length > 1 ? 's' : ''} made from the note`);
+      return;
+    }
     if (x === 'photoAdd') { grab(); pickPhoto({ itemId: draft.id, listId: draft.listId || null }, () => { if ($('#sheet') && document.getElementById('edTitle')) { grab(); draw(); } }); return; }
     if (x === 'photoView') { grab(); viewPid = b.dataset.pid; draw(); return; }
     if (x === 'photoClose') { grab(); viewPid = null; draw(); return; }
@@ -2356,11 +2366,17 @@ function quickAdd(inputId) {
 function resetChecklist(id) {
   const l = byName(id);
   const pick = pickedSec(l);
-  const on = activeItems().filter(i => i.listId === id && i.checked && (!pick || inSec(l, i, pick)));
+  // Reset unticks the items and the steps inside them, so the whole checklist is fresh for next time.
+  const stepsOn = i => (i.checklist || []).some(c => c.done);
+  const on = activeItems().filter(i => i.listId === id && (i.checked || stepsOn(i)) && (!pick || inSec(l, i, pick)));
   if (!on.length) return;
-  if (!confirm(`Untick all ${on.length} in ${pick || l?.name || 'this list'}?`)) return;
-  on.forEach(i => patchItem(i.id, { checked: false, checkedBy: null }));
-  toast(`All ${on.length} unticked`, () => on.forEach(i => patchItem(i.id, { checked: true, checkedBy: i.checkedBy || null })));
+  const nItems = on.filter(i => i.checked).length;
+  const nSteps = on.reduce((n, i) => n + (i.checklist || []).filter(c => c.done).length, 0);
+  const what = [nItems ? `${nItems} item${nItems > 1 ? 's' : ''}` : '', nSteps ? `${nSteps} step${nSteps > 1 ? 's' : ''}` : ''].filter(Boolean).join(' and ');
+  if (!confirm(`Untick ${what} in ${pick || l?.name || 'this list'}?`)) return;
+  const was = on.map(i => ({ id: i.id, checked: !!i.checked, checkedBy: i.checkedBy || null, checklist: JSON.parse(JSON.stringify(i.checklist || [])) }));
+  on.forEach(i => patchItem(i.id, { checked: false, checkedBy: null, ...(stepsOn(i) ? { checklist: i.checklist.map(c => ({ ...c, done: false })) } : {}) }));
+  toast(`Unticked ${what}`, () => was.forEach(w => patchItem(w.id, { checked: w.checked, checkedBy: w.checkedBy, checklist: w.checklist })));
   render();
 }
 // Reads pasted text: one entry per line, and a line ending in a colon starts a section.
