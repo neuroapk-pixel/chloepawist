@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.28';
+const APP_VERSION = '1.29';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -170,7 +170,7 @@ const S = {
   items: new Map(), lists: new Map(), settings: null,
   loaded: new Set(), view: 'today', listId: null, reorder: false, listEdit: false, dragging: false, showDone: {},
   demo: !window.CP_CONFIG?.firebase, online: navigator.onLine, housekept: '', recipes: new Map(), shopTab: 'list', addStore: LS.get('addStore') || '',
-  trash: [], qOwner: {}, since: null,
+  trash: [], qOwner: {}, since: null, photos: [],
   planMode: LS.get('planMode') === 'month' ? 'month' : 'list', calMonth: null, calDay: null, hist: 0,
 };
 
@@ -322,6 +322,7 @@ function onData(c, docs, meta) {
   if (c === 'meta') {
     S.settings = docs.find(d => d.id === 'settings') || S.settings;
     S.recipes = new Map(docs.filter(d => d.kind === 'recipe').map(d => [d.id, d]));
+    S.photos = docs.filter(d => d.kind === 'photo' && d.data).sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
     S.trash = docs.filter(d => d.kind === 'trash').sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''));
   }
   if (meta) notePending(c, meta.hasPendingWrites);
@@ -349,6 +350,76 @@ function diffFields(base, next) {
   return f;
 }
 const deleteItem = id => { S.items.delete(id); return store.del('items', id); };
+
+// ---------- photos ----------
+// A photo is shrunk on the phone and kept with the household's settings and recipes, so it syncs like an item and needs no paid storage.
+// It belongs to one item (itemId), or to one section of a list, like a trip (listId and sec; sec '' is the whole list).
+const photosOfItem = id => S.photos.filter(p => p.itemId === id);
+const photosOfSec = (listId, sec) => S.photos.filter(p => !p.itemId && p.listId === listId && normSec(p.sec) === normSec(sec));
+function photoThumbs(ps, act) {
+  return ps.map(p => `<button type="button" class="pthumb" ${act}="photoView" data-pid="${esc(p.id)}" aria-label="Open photo"><img src="${p.data}" alt=""></button>`).join('');
+}
+// Makes the picture at most 1280 pixels on its long side, as a JPEG small enough to keep (under about 700 KB).
+function shrinkPhoto(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let max = 1280; let out = null; let w = 0; let h = 0;
+      for (let tries = 0; tries < 6; tries++) {
+        const r = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        w = Math.max(1, Math.round(img.naturalWidth * r)); h = Math.max(1, Math.round(img.naturalHeight * r));
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        out = c.toDataURL('image/jpeg', tries < 2 ? 0.72 : 0.6);
+        if (out.length < 700000) break;
+        max = Math.round(max * 0.8);
+      }
+      out && out.length < 900000 ? res({ data: out, w, h }) : rej(new Error('too big'));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('not a picture')); };
+    img.src = url;
+  });
+}
+// Opens the phone's own picker, which offers the camera and the gallery.
+function pickPhoto(where, after) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0]; if (!f) return;
+    try {
+      const s = await shrinkPhoto(f);
+      const p = { id: 'p_' + uid(), kind: 'photo', ...where, data: s.data, w: s.w, h: s.h, createdAt: nowIso(), createdBy: S.me };
+      S.photos = [...S.photos, p];
+      store.put('meta', p);
+      toast('Photo added');
+      after && after(p);
+    } catch (e) { toast(e.message === 'too big' ? 'That photo is too big to keep' : 'That file is not a photo'); }
+  };
+  inp.click();
+}
+function deletePhoto(id) {
+  const p = S.photos.find(z => z.id === id); if (!p) return false;
+  if (!confirm('Delete this photo from both phones?')) return false;
+  S.photos = S.photos.filter(z => z.id !== id);
+  store.del('meta', id);
+  toast('Photo deleted', () => { S.photos = [...S.photos, p]; store.put('meta', p); render(); });
+  return true;
+}
+function openPhoto(id) {
+  const p = S.photos.find(z => z.id === id); if (!p) return;
+  openSheet(`<div class="sheetHead"><h3>Photo</h3><button class="iconBtn" data-x="close">✕</button></div>
+    <img class="pbig" src="${p.data}" alt="">
+    <p class="note">Added by ${esc(ownerName(p.createdBy))}, ${esc(fmtDate((p.createdAt || '').slice(0, 10)))}</p>
+    <div class="btns"><button class="btn light" data-x="pdel">Delete photo</button></div>`, sheet => {
+    sheet.onclick = e => {
+      const x = e.target.closest('[data-x]')?.dataset.x;
+      if (x === 'close') closeSheet();
+      if (x === 'pdel' && deletePhoto(id)) { closeSheet(); render(); }
+    };
+  });
+}
 const saveList = l => { S.lists.set(l.id, l); return store.put('lists', l); };
 const deleteList = id => { S.lists.delete(id); return store.del('lists', id); };
 const saveSettings = st => { st.id = 'settings'; S.settings = st; return store.put('meta', st); };
@@ -702,6 +773,7 @@ function itemRow(it, opts = {}) {
     const cnt = `☑ ${it.checklist.filter(c => c.done).length}/${it.checklist.length}`;
     meta.push(it.done || opts.noSteps ? `<span>${cnt}</span>` : `<button class="stepsBtn" data-act="steps" aria-expanded="${stepsOpen ? 'true' : 'false'}">${cnt} steps ${stepsOpen ? '▴' : '▾'}</button>`);
   }
+  { const np = photosOfItem(it.id).length; if (np) meta.push(`<span>📷 ${np}</span>`); }
   if (it.owner && it.owner !== 'shared' && !it.done) meta.push(`<span><i class="dot" style="background:${ownerColor(it.owner, true)}"></i> ${esc(ownerName(it.owner))}</span>`);
   // The start of the note, on the same small line. Its lines are joined, and "…" shows where it is cut.
   if (it.notes) {
@@ -974,8 +1046,9 @@ function viewList(id) {
   if (l.kind === 'checklist') {
     const mine = pick ? act.filter(i => inSec(l, i, pick)) : act;
     const n = mine.filter(i => i.checked).length;
-    h += `<div class="ckBar"><span>${n} of ${mine.length} ticked${pick ? ' in ' + esc(pick) : ''}</span><span><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button>${n ? `<button class="secBtn" data-act="resetChecklist" data-id="${esc(id)}">Reset</button>` : ''}</span></div>`;
+    h += `<div class="ckBar"><span>${n} of ${mine.length} ticked${pick ? ' in ' + esc(pick) : ''}</span><span><button class="secBtn" data-act="photoAdd" data-id="${esc(id)}" data-sec="${esc(pick || '')}">📷 Photo</button><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button>${n ? `<button class="secBtn" data-act="resetChecklist" data-id="${esc(id)}">Reset</button>` : ''}</span></div>`;
   } else if (l.kind === 'longterm') h += `<div class="ckBar"><span></span><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button></div>`;
+  if (l.kind === 'checklist') { const lp = photosOfSec(id, pick || ''); if (lp.length) h += `<div class="pstrip">${photoThumbs(lp, 'data-act')}</div>`; }
   // A list with sections shows each section with its items, still by date, and items with no section under Other.
   const secs = listSections(l);
   if (secs.length && !S.reorder) {
@@ -1525,6 +1598,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
   let draft = JSON.parse(JSON.stringify(it));
   draft.checklist = draft.checklist || [];
   const base = JSON.parse(JSON.stringify(draft));
+  let viewPid = null; // a photo shown large inside the box
   const kindOf = () => byName(draft.listId)?.kind || 'general';
   const draw = () => {
     const k = kindOf();
@@ -1548,6 +1622,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     <div class="field"><label>Steps</label><div id="clRows">${draft.checklist.map((c, i) => `<div class="cl"><input type="checkbox" data-cl="${i}" ${c.done ? 'checked' : ''}><input type="text" data-clt="${i}" value="${esc(c.text)}"><button class="rm" data-clrm="${i}">×</button></div>`).join('')}</div>
       <div class="cl"><textarea id="clNew" rows="1" placeholder="Add a step, or paste several lines"></textarea><button class="linkBtn" data-x="clAdd">Add</button></div></div>
     <div class="field"><label>Notes</label><textarea id="edNotes">${esc(draft.notes || '')}</textarea></div>
+    <div class="field"><label>Photos</label>${(() => { const vp = viewPid && S.photos.find(p => p.id === viewPid); return vp ? `<img class="pbig" src="${vp.data}" alt=""><div class="row2"><button type="button" class="linkBtn" data-x="photoClose">Back to photos</button><button type="button" class="linkBtn" data-x="photoDel">Delete photo</button></div>` : ''; })()}<div class="pstrip">${photoThumbs(photosOfItem(draft.id), 'data-x')}<button type="button" class="pthumb padd" data-x="photoAdd" aria-label="Add a photo">📷<span>Add</span></button></div></div>
     <div class="btns"><button class="btn" data-x="save">Save</button></div>
     ${isNew ? '' : `<div class="btns">${draft.staple ? '' : `<button class="btn light" data-x="${draft.done ? 'untick' : 'tick'}">${draft.done || (k === 'checklist' && draft.checked) ? 'Untick' : 'Tick off'}</button>`}<button class="btn danger" data-x="delete">Delete</button></div>`}
     ${!isNew && draft.createdBy ? `<p class="note" style="margin-top:12px">Added by ${esc(ownerName(draft.createdBy))}${draft.createdAt ? ' on ' + esc(fmtDDMMYY(draft.createdAt)) : ''}.</p>` : ''}`;
@@ -1653,7 +1728,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     if (saved || S.items.has(draft.id)) { LS.del('itemDraft'); return; }
     try { grab(); } catch (e) { /* the sheet is already gone */ }
     for (const t of pasteLines(document.getElementById('clNew')?.value)) draft.checklist.push({ id: uid(6), text: t, done: false });
-    if ((draft.title || '').trim() || (draft.notes || '').trim() || draft.checklist.length) LS.set('itemDraft', JSON.stringify(draft));
+    if ((draft.title || '').trim() || (draft.notes || '').trim() || draft.checklist.length || photosOfItem(draft.id).length) LS.set('itemDraft', JSON.stringify(draft));
     else if (restored) LS.del('itemDraft');
   };
   // An item that already exists keeps changes made here when the box closes by Back, ✕ or tapping outside.
@@ -1701,9 +1776,13 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     const x = b.dataset.x;
     if (x === 'close') closeSheet();
     if (x === 'noDate') { grab(); EQ.noDate = true; auto.date = false; draft.date = null; draft.time = null; draft.endDate = null; draw(); }
+    if (x === 'photoAdd') { grab(); pickPhoto({ itemId: draft.id, listId: draft.listId || null }, () => { if ($('#sheet') && document.getElementById('edTitle')) { grab(); draw(); } }); return; }
+    if (x === 'photoView') { grab(); viewPid = b.dataset.pid; draw(); return; }
+    if (x === 'photoClose') { grab(); viewPid = null; draw(); return; }
+    if (x === 'photoDel') { grab(); if (deletePhoto(viewPid)) viewPid = null; draw(); return; }
     if (x === 'clAdd') { grab(); for (const t of pasteLines($('#clNew').value)) draft.checklist.push({ id: uid(6), text: t, done: false }); draw(); setTimeout(() => $('#clNew')?.focus(), 30); }
     if (x === 'save') { if (commit()) { saved = true; if (isNew) LS.del('itemDraft'); closeSheet(); toast(isNew ? 'Added' : 'Saved'); } }
-    if (x === 'discard') { saved = true; LS.del('itemDraft'); closeSheet(); setTimeout(newFromFab, 30); }
+    if (x === 'discard') { saved = true; LS.del('itemDraft'); if (!S.items.has(draft.id)) photosOfItem(draft.id).forEach(p => store.del('meta', p.id)), S.photos = S.photos.filter(p => p.itemId !== draft.id); closeSheet(); setTimeout(newFromFab, 30); }
     if (x === 'delete') { saved = true; removeItem(S.items.get(it.id) || it); closeSheet(); }
     // Keep anything changed in the sheet, then tick.
     if (x === 'tick' || x === 'untick') {
@@ -2516,6 +2595,8 @@ function bind() {
     }
     if (a === 'delStaple') { const st = S.items.get(b.dataset.id); removeItem(st); render(); }
     if (a === 'editStaple') { const st = S.items.get(b.dataset.id); if (st) openEditor(st); }
+    if (a === 'photoAdd') { const sec = b.dataset.sec || ''; pickPhoto({ listId: b.dataset.id, sec }, () => render()); return; }
+    if (a === 'photoView') { openPhoto(b.dataset.pid); return; }
     if (a === 'secPick') { setPickedSec(S.listId, b.dataset.sec || ''); S.reorder = false; render(); return; }
     if (a === 'secNew') { newSection(b.dataset.id); return; }
     if (a === 'shopStore') { S.addStore = b.dataset.store || ''; LS.set('addStore', S.addStore); render(); }

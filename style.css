@@ -338,3 +338,10 @@ h2.sec.overdue { color: var(--danger); }
 .secChips .chip { white-space: nowrap; }
 /* 1.28: the start of an item's note on its small line, cut with … when it is longer than the row */
 .meta .noteSnip { flex: 1 1 0; min-width: 5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 1.29: photos on a trip or list, and in an item's box */
+.pstrip { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 10px 0 4px; }
+.pthumb { flex: 0 0 auto; width: 76px; height: 76px; padding: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--card); }
+.pthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pthumb.padd { display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 22px; color: var(--ink2); }
+.pthumb.padd span { font-size: 12px; margin-top: 2px; }
+.pbig { display: block; width: 100%; max-height: 70vh; object-fit: contain; border-radius: 12px; background: #000; margin: 6px 0; }
