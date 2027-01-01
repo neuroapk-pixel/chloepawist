@@ -333,3 +333,8 @@ h2.sec.overdue { color: var(--danger); }
 .item .drag { width: 36px; height: 40px; display: flex; align-items: center; justify-content: center; font-size: 20px; color: var(--ink2);
   touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
 .item.dragging { position: relative; z-index: 2; box-shadow: 0 4px 14px rgba(0,0,0,.18); background: var(--card, #fff); }
+/* 1.28: section chips at the top of a checklist with sections, like Trips */
+.secChips { margin: 10px 0 2px; }
+.secChips .chip { white-space: nowrap; }
+/* 1.28: the start of an item's note on its small line, cut with … when it is longer than the row */
+.meta .noteSnip { flex: 1 1 0; min-width: 5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

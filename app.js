@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.27';
+const APP_VERSION = '1.28';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -535,6 +535,20 @@ function showBanner(msg) { const b = $('#banner'); b.textContent = msg; b.classL
 const normSec = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const listSections = l => (l && l.kind !== 'shopping' && l.kind !== 'cover' && Array.isArray(l.sections)) ? l.sections.filter(s => normSec(s)) : [];
 const secOf = (l, s) => listSections(l).find(x => normSec(x) === normSec(s)) || null;
+// In a checklist with sections (like Trips), an item can be in more than one section, so a shared item is stored once.
+const itemSecs = (l, i) => { const out = []; for (const s of [i.section, ...(Array.isArray(i.alsoIn) ? i.alsoIn : [])]) { const x = secOf(l, s); if (x && !out.includes(x)) out.push(x); } return out; };
+const inSec = (l, i, s) => itemSecs(l, i).some(x => normSec(x) === normSec(s));
+const secChips = l => !!l && l.kind === 'checklist' && listSections(l).length > 0;
+const secPicks = () => { try { return JSON.parse(LS.get('secPick') || '{}') || {}; } catch (e) { return {}; } };
+const pickedSec = l => secChips(l) ? secOf(l, secPicks()[l.id]) : null;
+function setPickedSec(id, s) { const p = secPicks(); if (s) p[id] = s; else delete p[id]; LS.set('secPick', JSON.stringify(p)); }
+// Puts an item in one more section of its list; its first section stays as it was.
+function addToSec(i, s) {
+  const l = byName(i.listId); if (!s || inSec(l, i, s)) return false;
+  if (!secOf(l, i.section)) patchItem(i.id, { section: s });
+  else patchItem(i.id, { alsoIn: [...(Array.isArray(i.alsoIn) ? i.alsoIn.filter(z => secOf(l, z)) : []), s] });
+  return true;
+}
 // The person a list's new items are for, set in Edit list. Shared when none is set.
 const listOwner = id => { const o = byName(id)?.owner; return o === 'pav' || o === 'chloe' ? o : 'shared'; };
 // Who the quick add bar starts on: the person picked on its button, else the default of the list it adds to.
@@ -688,8 +702,12 @@ function itemRow(it, opts = {}) {
     const cnt = `☑ ${it.checklist.filter(c => c.done).length}/${it.checklist.length}`;
     meta.push(it.done || opts.noSteps ? `<span>${cnt}</span>` : `<button class="stepsBtn" data-act="steps" aria-expanded="${stepsOpen ? 'true' : 'false'}">${cnt} steps ${stepsOpen ? '▴' : '▾'}</button>`);
   }
-  if (it.notes) meta.push('<span>✎ Note</span>');
   if (it.owner && it.owner !== 'shared' && !it.done) meta.push(`<span><i class="dot" style="background:${ownerColor(it.owner, true)}"></i> ${esc(ownerName(it.owner))}</span>`);
+  // The start of the note, on the same small line. Its lines are joined, and "…" shows where it is cut.
+  if (it.notes) {
+    const flat = String(it.notes).split(/\n+/).map(s => s.trim()).filter(Boolean).join(' · ');
+    if (flat) meta.push(`<span class="noteSnip">✎ ${esc(flat.length > 160 ? flat.slice(0, 160) + '…' : flat)}</span>`);
+  }
   const right = opts.right || '';
   const fresh = isFresh(it);
   if (fresh) meta.unshift(`<span class="newTag" style="background:${ownerColor(fresh)}">New from ${esc(ownerName(fresh))}</span>`);
@@ -951,22 +969,27 @@ function viewList(id) {
   const act = all.filter(i => !i.done && matchesFilter(i));
   let h = BACK_LISTS + `<div class="sheetHead"><h3>${esc(l.icon || '')} ${esc(l.name)}</h3><button class="secBtn" data-act="editList" data-id="${esc(id)}">Edit list</button></div>` + (l.kind === 'shopping' ? '' : filterNote());
   h += quickBar(l.kind === 'cover' ? 'e.g. "Tuez cover 5 jan"' : l.kind === 'birthday' ? 'e.g. "Mum 12 mar"' : l.kind === 'feast' ? 'e.g. "Feast name 6 jan"' : 'Add to ' + l.name);
+  const pick = pickedSec(l);
+  if (secChips(l)) h += `<div class="chips secChips"><button class="chip ${pick ? '' : 'on'}" data-act="secPick" data-sec="">All</button>${listSections(l).map(s => `<button class="chip ${normSec(s) === normSec(pick) ? 'on' : ''}" data-act="secPick" data-sec="${esc(s)}">${esc(s)}</button>`).join('')}<button class="chip" data-act="secNew" data-id="${esc(id)}">+ New</button></div>`;
   if (l.kind === 'checklist') {
-    const n = act.filter(i => i.checked).length;
-    h += `<div class="ckBar"><span>${n} of ${act.length} ticked</span><span><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button>${n ? `<button class="secBtn" data-act="resetChecklist" data-id="${esc(id)}">Reset</button>` : ''}</span></div>`;
+    const mine = pick ? act.filter(i => inSec(l, i, pick)) : act;
+    const n = mine.filter(i => i.checked).length;
+    h += `<div class="ckBar"><span>${n} of ${mine.length} ticked${pick ? ' in ' + esc(pick) : ''}</span><span><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button>${n ? `<button class="secBtn" data-act="resetChecklist" data-id="${esc(id)}">Reset</button>` : ''}</span></div>`;
   } else if (l.kind === 'longterm') h += `<div class="ckBar"><span></span><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button></div>`;
   // A list with sections shows each section with its items, still by date, and items with no section under Other.
   const secs = listSections(l);
   if (secs.length && !S.reorder) {
     const groups = secs.map(s => ({ name: s, items: [] })); const other = { name: 'Other', items: [] };
-    for (const i of act) (groups.find(g => normSec(g.name) === normSec(i.section)) || other).items.push(i);
+    // An item in more than one section shows in each. With a section picked, only that section shows.
+    for (const i of act) { const ss = l.kind === 'checklist' ? itemSecs(l, i) : [secOf(l, i.section)].filter(Boolean); if (!ss.length) other.items.push(i); for (const s of ss) groups.find(g => g.name === s)?.items.push(i); }
+    if (pick) { groups.forEach(g => { if (g.name !== pick) g.items = []; }); other.items = []; }
     const ord = l.kind === 'checklist' ? (a, b) => (a.order ?? 0) - (b.order ?? 0)
       : l.kind === 'longterm' ? (a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0)
       : (a, b) => (a.date ? 0 : 1) - (b.date ? 0 : 1) || sortByDate(a, b);
     const row = i => l.kind === 'feast' && !i.date ? itemRow(i, { right: `<button class="rowBtn" data-act="open">Set date</button>` }) : itemRow(i);
     const shown = [...groups, other].filter(g => g.items.length);
     shown.forEach((g, n) => { h += sec(`${g.name} (${g.items.length})`, n === 0 && noDateKind(l.kind) && act.length > 1 ? `<button class="secBtn" data-act="toggleReorder">Reorder</button>` : '') + card(g.items.sort(ord).map(row)); });
-    if (!shown.length) h += `<div class="empty">Nothing here yet.</div>`;
+    if (!shown.length) h += `<div class="empty">${pick ? `Nothing in ${esc(pick)} yet. Add lets you type one thing, and Add many lets you paste a whole list.` : 'Nothing here yet.'}</div>`;
     return h + doneSection(all, id);
   }
   if (l.kind === 'cover') {
@@ -994,8 +1017,8 @@ function viewList(id) {
     return h + doneSection(all, id);
   }
   if (l.kind === 'checklist') {
-    const arr = act.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    h += sec('Checklist', act.length > 1 ? `<button class="secBtn" data-act="toggleReorder">${S.reorder ? 'Finish' : 'Reorder'}</button>` : '');
+    const arr = (pick ? act.filter(i => inSec(l, i, pick)) : act).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    h += sec(pick || 'Checklist', act.length > 1 ? `<button class="secBtn" data-act="toggleReorder">${S.reorder ? 'Finish' : 'Reorder'}</button>` : '');
     h += card(arr.map(i => itemRow(i, { right: reordBtns() })), 'Nothing here yet. Add many lets you paste a whole list.');
     return h + doneSection(all, id);
   }
@@ -1511,7 +1534,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     <div class="field"><div class="edq"><div class="qhl" id="edTitle_hl" aria-hidden="true"></div><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}" autocomplete="off"></div><div class="qchips" id="edTitle_chips"></div></div>
     ${draft.staple || k === 'shopping' ? '' : `<div class="field"><label>Who it's for</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
     ${k === 'shopping' ? `<div class="field"><label>Store (optional)</label><select id="edStore"><option value="" ${itemStore(draft) ? '' : 'selected'}>Any store</option>${storeNames().map(n => `<option value="${esc(n)}" ${normStore(n) === normStore(itemStore(draft)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new">New store…</option></select></div>${itemStore(draft) && storeNames().length > 1 ? `<div class="field"><label>Also sold at</label><div class="alsoAt">${storeNames().filter(n => normStore(n) !== normStore(itemStore(draft))).map(n => `<label class="alsoChip"><input type="checkbox" data-also="${esc(n)}" ${(draft.alsoAt || []).some(z => normStore(z) === normStore(n)) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div></div>` : ''}` : `<div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>`}
-    ${listSections(byName(draft.listId)).length ? `<div class="field"><label>Section</label><select id="edSection"><option value="" ${secOf(byName(draft.listId), draft.section) ? '' : 'selected'}>None (shows under Other)</option>${listSections(byName(draft.listId)).map(s => `<option value="${esc(s)}" ${normSec(s) === normSec(draft.section) ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : ''}
+    ${secChips(byName(draft.listId)) ? `<div class="field"><label>In which sections</label><div class="alsoAt">${listSections(byName(draft.listId)).map(s => `<label class="alsoChip"><input type="checkbox" data-insec="${esc(s)}" ${inSec(byName(draft.listId), draft, s) ? 'checked' : ''}> ${esc(s)}</label>`).join('')}</div></div>` : listSections(byName(draft.listId)).length ? `<div class="field"><label>Section</label><select id="edSection"><option value="" ${secOf(byName(draft.listId), draft.section) ? '' : 'selected'}>None (shows under Other)</option>${listSections(byName(draft.listId)).map(s => `<option value="${esc(s)}" ${normSec(s) === normSec(draft.section) ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : ''}
     ${k === 'shopping' ? `<div class="field"><label><input type="checkbox" id="edStaple" ${draft.staple ? 'checked' : ''}> Regular item (never ticked off)</label></div>` : ''}
     ${draft.staple || noDateKind(k) ? '' : `<div class="field"><label>${k === 'feast' ? "This year's date" : 'Date'}</label><div class="row2"><input type="date" id="edDate" value="${esc(draft.date || '')}">${k === 'cover' || k === 'birthday' || k === 'feast' ? '' : `<input type="time" id="edTime" value="${esc(draft.time || '')}">`}</div>
       ${draft.date ? '<button class="linkBtn" data-x="noDate">Remove date</button>' : ''}</div>`}
@@ -1594,6 +1617,16 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
       if (!draft.store || !draft.alsoAt?.length) draft.alsoAt = null;
     }
     if (v('edSection')) draft.section = v('edSection').value || null;
+    {
+      const ticks = [...document.querySelectorAll('#sheet [data-insec]')];
+      if (ticks.length) {
+        const on = ticks.filter(c => c.checked).map(c => c.dataset.insec);
+        const first = on.find(s => normSec(s) === normSec(draft.section)) || on[0] || null;
+        draft.section = first; draft.alsoIn = on.filter(s => s !== first);
+      }
+    }
+    if (draft.alsoIn && (!draft.section || !secChips(byName(draft.listId)))) draft.alsoIn = null;
+    if (draft.alsoIn) { const l0 = byName(draft.listId); draft.alsoIn = draft.alsoIn.filter(s => secOf(l0, s) && normSec(s) !== normSec(draft.section)); if (!draft.alsoIn.length) draft.alsoIn = null; }
     if (v('edDate')) draft.date = v('edDate').value || null;
     if (v('edTime')) draft.time = v('edTime').value || null;
     if (v('edEnd')) draft.endDate = v('edEnd').value || null;
@@ -1716,6 +1749,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     for (const k of Object.keys(f)) if (!f[k] && !base[k] && f[k] !== 0) delete f[k];
     // The same stores ticked in another order is no change.
     if (f.alsoAt && Array.isArray(base.alsoAt) && f.alsoAt.length === base.alsoAt.length && f.alsoAt.every(z => base.alsoAt.includes(z))) delete f.alsoAt;
+    if (f.alsoIn && Array.isArray(base.alsoIn) && f.alsoIn.length === base.alsoIn.length && f.alsoIn.every(z => base.alsoIn.includes(z))) delete f.alsoIn;
     if (Object.keys(f).length) patchItem(it.id, f);
     return f;
   }
@@ -2217,6 +2251,18 @@ function quickAdd(inputId) {
   if (S.view === 'today' && !p.date && !noDateKind(l?.kind)) p.date = planDay();
   if (noDateKind(l?.kind)) { p.date = null; p.repeat = null; p.time = null; }
   if (p.repeat && !p.date && l?.kind !== 'birthday' && l?.kind !== 'feast') p.date = firstDue(p.repeat);
+  const pick = S.view === 'list' && S.listId === listId ? pickedSec(l) : null;
+  if (pick && !p.section) p.section = pick;
+  // In a checklist with sections, typing a thing that's already in another section adds this section to it.
+  if (secChips(l) && p.section) {
+    const got = activeItems().find(i => i.listId === listId && normSec(i.title) === normSec(p.title));
+    if (got) {
+      inp.value = ''; delete QA[inputId]; delete S.qOwner[inputId];
+      if (addToSec(got, p.section)) toast(`${got.title} is now in ${p.section} too`, () => patchItem(got.id, { section: got.section || null, alsoIn: got.alsoIn || null }));
+      else toast(`${got.title} is already in ${p.section}`);
+      render(); document.getElementById(inputId)?.focus(); return;
+    }
+  }
   const owner = p.owner || S.qOwner[inputId] || listOwner(listId);
   const it = newItem({ listId, title: p.title, date: p.date, time: p.time, priority: p.priority, owner, ...(p.repeat ? { repeat: p.repeat } : {}), ...(p.section ? { section: p.section } : {}) });
   if (l?.kind === 'birthday' || l?.kind === 'feast') it.repeat = { type: 'yearly' };
@@ -2230,41 +2276,65 @@ function quickAdd(inputId) {
 // A reusable checklist keeps its ticks until Reset unticks them all.
 function resetChecklist(id) {
   const l = byName(id);
-  const on = activeItems().filter(i => i.listId === id && i.checked);
+  const pick = pickedSec(l);
+  const on = activeItems().filter(i => i.listId === id && i.checked && (!pick || inSec(l, i, pick)));
   if (!on.length) return;
-  if (!confirm(`Untick all ${on.length} in ${l?.name || 'this list'}?`)) return;
+  if (!confirm(`Untick all ${on.length} in ${pick || l?.name || 'this list'}?`)) return;
   on.forEach(i => patchItem(i.id, { checked: false, checkedBy: null }));
   toast(`All ${on.length} unticked`, () => on.forEach(i => patchItem(i.id, { checked: true, checkedBy: i.checkedBy || null })));
   render();
 }
 // Reads pasted text: one entry per line, and a line ending in a colon starts a section.
-function readMany(text, l) {
-  const have = new Set(activeItems().filter(i => i.listId === l.id).map(i => normSec(i.title)));
+// In a checklist with sections, a thing already in another section is added to this one too, not copied.
+function readMany(text, l, start = '') {
+  const have = new Map(activeItems().filter(i => i.listId === l.id).map(i => [normSec(i.title), i]));
   const known = listSections(l);
-  const out = []; const newSecs = []; let skipped = 0; let sec = '';
+  const share = l.kind === 'checklist';
+  const out = []; const newSecs = []; const links = []; let skipped = 0; let sec = start || '';
   const seen = new Set();
   for (const t of pasteLines(text)) {
     const m = t.match(/^(.{1,40}?)\s*:$/);
     if (m) { sec = known.find(s => normSec(s) === normSec(m[1])) || newSecs.find(s => normSec(s) === normSec(m[1])) || m[1]; if (!known.concat(newSecs).some(s => normSec(s) === normSec(sec))) newSecs.push(sec); continue; }
     const key = normSec(t);
-    if (have.has(key) || seen.has(key)) { skipped++; continue; }
-    seen.add(key); out.push({ title: t, section: sec || null });
+    if (seen.has(key + '|' + normSec(sec))) { skipped++; continue; }
+    seen.add(key + '|' + normSec(sec));
+    const got = have.get(key);
+    const dup = out.find(p => normSec(p.title) === key);
+    if (got || dup) {
+      const secsNow = got ? [got.section, ...(got.alsoIn || [])].map(normSec) : [];
+      if (share && sec && !secsNow.includes(normSec(sec)) && !(dup && normSec(dup.section) === normSec(sec))) {
+        if (got) links.push({ item: got, section: sec }); else (dup.more = dup.more || []).push(sec);
+      } else skipped++;
+      continue;
+    }
+    out.push({ title: t, section: sec || null });
   }
-  return { out, newSecs, skipped };
+  return { out, newSecs, skipped, links };
+}
+// + New on the section chips adds a section, like a new trip, and picks it.
+function newSection(id) {
+  const l = byName(id); if (!l) return;
+  const name = (prompt(`New section in ${l.name}, like International:`) || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+  if (!name) return;
+  const have = secOf(l, name);
+  if (!have) { if (listSections(l).length >= 20) { toast('A list can have up to 20 sections'); return; } saveList({ ...l, sections: [...listSections(l), name] }); }
+  setPickedSec(id, have || name); render();
 }
 function openAddMany(listId, text = '') {
   const l = byName(listId);
   if (!l) return;
-  openSheet(`<div class="sheetHead"><h3>Add many to ${esc(l.name)}</h3><button class="iconBtn" data-x="close">✕</button></div>
-    <p class="note">Paste or type one thing per line. A line ending in a colon, like Toiletries:, starts a section for the lines under it.</p>
+  const pick = pickedSec(l);
+  openSheet(`<div class="sheetHead"><h3>Add many to ${esc(pick || l.name)}</h3><button class="iconBtn" data-x="close">✕</button></div>
+    <p class="note">${pick ? `Paste or type one thing per line. They go in ${esc(pick)}. Anything already in another section of ${esc(l.name)} is added to ${esc(pick)} too, not copied.` : secChips(l) ? `Paste or type one thing per line. A line ending in a colon, like ${esc(listSections(l)[0])}:, puts the lines under it in that section. Tap a section at the top of ${esc(l.name)} to add straight to it.` : 'Paste or type one thing per line. A line ending in a colon, like Toiletries:, starts a section for the lines under it.'}</p>
     <div class="field"><textarea id="amText" rows="10" placeholder="${esc('Passport\nPhone charger\nToiletries:\nToothbrush\nSunscreen')}">${esc(text)}</textarea></div>
     <p class="note" id="amCount"></p>
     <div class="btns"><button class="btn" data-x="amSave">Add them</button></div>`, sheet => {
     const count = () => {
       if (!$('#amText')) return;
-      const r = readMany($('#amText').value, l);
+      const r = readMany($('#amText').value, l, pick);
       const parts = [];
       if (r.out.length) parts.push(`${r.out.length} to add`);
+      if (r.links.length) parts.push(`${r.links.length} already in another section, so shared`);
       if (r.newSecs.length) parts.push(`${r.newSecs.length} new section${r.newSecs.length > 1 ? 's' : ''}`);
       if (r.skipped) parts.push(`${r.skipped} already on the list, so left out`);
       $('#amCount').textContent = parts.join(', ');
@@ -2276,13 +2346,23 @@ function openAddMany(listId, text = '') {
       const x = e.target.closest('[data-x]')?.dataset.x;
       if (x === 'close') closeSheet();
       if (x !== 'amSave') return;
-      const r = readMany($('#amText').value, l);
-      if (!r.out.length) { toast(r.skipped ? 'Those are all on the list already' : 'Nothing to add yet'); return; }
+      const r = readMany($('#amText').value, l, pick);
+      if (!r.out.length && !r.links.length) { toast(r.skipped ? 'Those are all there already' : 'Nothing to add yet'); return; }
       if (r.newSecs.length) saveList({ ...l, sections: [...(Array.isArray(l.sections) ? l.sections : []), ...r.newSecs] });
       const base = Date.now();
-      r.out.forEach((p, k) => saveItem(newItem({ listId: l.id, title: p.title, order: base + k, ...(p.section ? { section: p.section } : {}) })));
+      r.out.forEach((p, k) => saveItem(newItem({ listId: l.id, title: p.title, order: base + k, ...(p.section ? { section: p.section } : {}), ...(p.more ? { alsoIn: p.more } : {}) })));
+      // One change per shared item, with every section it joins.
+      const joins = new Map();
+      for (const k of r.links) { const j = joins.get(k.item.id) || { item: k.item, secs: [] }; j.secs.push(k.section); joins.set(k.item.id, j); }
+      for (const { item, secs } of joins.values()) {
+        if (!item.section) patchItem(item.id, { section: secs[0], ...(secs.length > 1 ? { alsoIn: [...(item.alsoIn || []), ...secs.slice(1)] } : {}) });
+        else patchItem(item.id, { alsoIn: [...(item.alsoIn || []), ...secs] });
+      }
       closeSheet();
-      toast(`Added ${r.out.length} to ${l.name}${r.skipped ? `. ${r.skipped} were already there` : ''}`);
+      const bits = [];
+      if (r.out.length) bits.push(`Added ${r.out.length}`);
+      if (r.links.length) bits.push(`${bits.length ? 'shared' : 'Shared'} ${r.links.length} already in another section`);
+      toast(`${bits.join(', ')} to ${pick || l.name}${r.skipped ? `. ${r.skipped} were already there` : ''}`);
       render();
     };
   });
@@ -2328,7 +2408,8 @@ function handleItemClick(e, inSheet = false) {
 function moveItem(it, dir) {
   // Dated items keep their date order, so in an ordinary list only the undated ones move.
   const all = noDateKind(byName(it.listId)?.kind);
-  const arr = activeItems().filter(i => i.listId === it.listId && !i.staple && !i.trip && (all || !i.date)).sort((a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0));
+  const ml = byName(it.listId); const mp = pickedSec(ml);
+  const arr = activeItems().filter(i => i.listId === it.listId && !i.staple && !i.trip && (all || !i.date) && (!mp || inSec(ml, i, mp))).sort((a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0));
   const i = arr.findIndex(z => z.id === it.id); const j = dir === 'up' ? i - 1 : i + 1;
   if (j < 0 || j >= arr.length) return;
   if (prioRank(arr[i]) !== prioRank(arr[j])) { toast('Change its priority to move it past that one'); return; }
@@ -2368,7 +2449,8 @@ function newFromFab() {
   if (S.view === 'shop') listId = shopList()?.id || null;
   const kind = byName(listId)?.kind;
   const at = S.view === 'shop' ? addStore() : '';
-  openEditor(newItem({ listId, date: S.view === 'today' && !noDateKind(kind) ? planDay() : null, ...(at ? { store: at } : {}) }), true);
+  const ps = S.view === 'list' ? pickedSec(byName(listId)) : null;
+  openEditor(newItem({ listId, date: S.view === 'today' && !noDateKind(kind) ? planDay() : null, ...(at ? { store: at } : {}), ...(ps ? { section: ps } : {}) }), true);
 }
 function navTo(view, listId) {
   const was = S.view;
@@ -2434,6 +2516,8 @@ function bind() {
     }
     if (a === 'delStaple') { const st = S.items.get(b.dataset.id); removeItem(st); render(); }
     if (a === 'editStaple') { const st = S.items.get(b.dataset.id); if (st) openEditor(st); }
+    if (a === 'secPick') { setPickedSec(S.listId, b.dataset.sec || ''); S.reorder = false; render(); return; }
+    if (a === 'secNew') { newSection(b.dataset.id); return; }
     if (a === 'shopStore') { S.addStore = b.dataset.store || ''; LS.set('addStore', S.addStore); render(); }
     if (a === 'editStores') openStores();
     if (a === 'planTrip') openTrip(null);
