@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.31';
+const APP_VERSION = '1.32';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -655,7 +655,7 @@ function nextDue(repeat, from) {
 function tick(it) {
   if (it.staple) return;
   // In a reusable checklist a tick stays on the list until Reset.
-  if (byName(it.listId)?.kind === 'checklist' && !it.done) { patchItem(it.id, { checked: !it.checked, checkedBy: it.checked ? null : S.me }); render(); return; }
+  if (byName(it.listId)?.kind === 'checklist' && !it.done) { patchItem(it.id, { checked: !it.checked, checkedBy: it.checked ? null : S.me, ...(it.skipped ? { skipped: false } : {}) }); render(); return; }
   const before = { ...it };
   // Ticking the other person's item goes through, but the toast says whose it was and stays up longer.
   const theirs = (it.owner === 'pav' || it.owner === 'chloe') && S.me && it.owner !== S.me;
@@ -772,7 +772,9 @@ function itemRow(it, opts = {}) {
   // Steps open under the item with a tap on their count, so they can be ticked without opening it.
   const stepsOpen = !it.done && !opts.noSteps && it.checklist?.length && S.openSteps?.has(it.id);
   if (it.checklist?.length) {
-    const cnt = `☑ ${it.checklist.filter(c => c.done).length}/${it.checklist.length}`;
+    // Skipped items inside don't count toward the total.
+    const live = it.checklist.filter(c => !c.skipped);
+    const cnt = `☑ ${live.filter(c => c.done).length}/${live.length}`;
     meta.push(it.done || opts.noSteps ? `<span>${cnt}</span>` : `<button class="stepsBtn" data-act="steps" aria-expanded="${stepsOpen ? 'true' : 'false'}">${cnt} ${it.checklist.length === 1 ? 'item' : 'items'} ${stepsOpen ? '▴' : '▾'}</button>`);
   }
   { const np = photosOfItem(it.id).length; if (np) meta.push(`<span>📷 ${np}</span>`); }
@@ -785,11 +787,17 @@ function itemRow(it, opts = {}) {
   const right = opts.right || '';
   const fresh = isFresh(it);
   if (fresh) meta.unshift(`<span class="newTag" style="background:${ownerColor(fresh)}">New from ${esc(ownerName(fresh))}</span>`);
-  const ck = l?.kind === 'checklist' && !it.done && !!it.checked;
-  const steps = stepsOpen ? `<div class="steps">${it.checklist.map((c, i) => `<button class="step ${c.done ? 'on' : ''}" data-act="step" data-i="${i}" aria-pressed="${c.done ? 'true' : 'false'}"><span class="sbox"></span><span class="stxt">${esc(c.text)}</span></button>`).join('')}</div>` : '';
-  return `<div class="item ${it.done || ck ? 'done' : ''}" data-id="${esc(it.id)}">
+  const isCk = l?.kind === 'checklist' && !it.done;
+  const ck = isCk && !!it.checked;
+  // Optional items show lighter, and get Skip beside the tick box; a skipped one is crossed out in grey.
+  const skipped = isCk && !ck && !!it.skipped;
+  if (isCk && it.optional) meta.unshift(skipped ? '<span class="optTag">skipped</span>' : '<span class="optTag">optional</span>');
+  const skipBtn = isCk && it.optional && !ck && !S.reorder ? `<button class="skipBtn" data-act="skip" aria-pressed="${skipped ? 'true' : 'false'}">${skipped ? 'Unskip' : 'Skip'}</button>` : '';
+  const steps = stepsOpen ? `<div class="steps">${it.checklist.map((c, i) => `<div class="${['stepRow', c.optional ? 'opt' : '', c.skipped && !c.done ? 'skipped' : ''].filter(Boolean).join(' ')}"><button class="step ${c.done ? 'on' : ''}" data-act="step" data-i="${i}" aria-pressed="${c.done ? 'true' : 'false'}"><span class="sbox"></span><span class="stxt">${esc(c.text)}</span>${c.optional ? `<span class="optTag">${c.skipped && !c.done ? 'skipped' : 'optional'}</span>` : ''}</button>${c.optional && !c.done ? `<button class="skipBtn" data-act="stepSkip" data-i="${i}" aria-pressed="${c.skipped ? 'true' : 'false'}">${c.skipped ? 'Unskip' : 'Skip'}</button>` : ''}</div>`).join('')}</div>` : '';
+  const cls = ['item', it.done || ck ? 'done' : '', isCk && it.optional ? 'opt' : '', skipped ? 'skipped' : ''].filter(Boolean).join(' ');
+  return `<div class="${cls}" data-id="${esc(it.id)}">
     <div class="stripe" style="background:${ownerColor(it.owner || 'shared')}"></div>
-    <button class="tick ${it.priority === 'high' ? 'hi' : ''}" data-act="${it.done ? 'untick' : 'tick'}" aria-label="${it.done || ck ? 'Untick' : 'Tick off'}"><span></span></button>
+    <button class="tick ${it.priority === 'high' ? 'hi' : ''}" data-act="${it.done ? 'untick' : 'tick'}" aria-label="${it.done || ck ? 'Untick' : 'Tick off'}"><span></span></button>${skipBtn}
     <div class="body" data-act="open"><div class="ttl">${esc(it.title)}</div>${meta.length ? `<div class="meta">${meta.join('')}</div>` : ''}${steps}</div>
     ${right}
   </div>`;
@@ -960,13 +968,32 @@ function viewListsEdit() {
   return sec('Your lists', `<button class="secBtn" data-act="toggleListEdit">Finish</button>`)
     + `<p class="hint">Drag ☰ or use the arrows. The order is the same on both phones.</p>` + card(rows, 'No lists yet.');
 }
-// The order of items after a drag. Priority still sorts first, so a drag past another priority goes back.
+// Reordering works on exactly the rows the list shows: the same filter, the picked trip, and the same sort.
+// In a checklist only the order counts; in other lists priority sorts first.
+const prioFirst = l => !l || l.kind !== 'checklist';
+const ordCmp = l => prioFirst(l) ? (a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0) : (a, b) => (a.order ?? 0) - (b.order ?? 0);
+function shownForOrder(listId) {
+  const l = byName(listId); const all = !l || noDateKind(l.kind); const mp = pickedSec(l);
+  return activeItems().filter(i => (l ? i.listId === l.id : !byName(i.listId)) && !i.staple && !i.trip && matchesFilter(i) && (all || !i.date) && (!mp || inSec(l, i, mp))).sort(ordCmp(l));
+}
+// Two items with the same order can't be swapped, so first give every item in the list its own number, keeping how they show now.
+function uniqueOrders(listId) {
+  const l = byName(listId);
+  const its = allItems().filter(i => l ? i.listId === l.id : !byName(i.listId)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const seen = new Set(); let dup = false;
+  for (const i of its) { const o = i.order ?? 0; if (seen.has(o)) { dup = true; break; } seen.add(o); }
+  if (!dup) return;
+  its.forEach((i, k) => { if (i.order !== k) patchItem(i.id, { order: k }); });
+}
+// The order of items after a drag: the dragged rows take the same order numbers between them, in their new places.
 function saveItemOrder(ids) {
+  const first = S.items.get(ids[0]); if (!first) return;
+  uniqueOrders(first.listId);
   const its = ids.map(id => S.items.get(id)).filter(Boolean);
   if (its.length < 2) return;
-  const base = Math.min(...its.map(i => i.order ?? 0));
-  its.forEach((i, k) => { if ((i.order ?? 0) !== base + k) patchItem(i.id, { order: base + k }); });
-  if (its.some((i, k) => k && prioRank(its[k - 1]) > prioRank(i))) toast('Change its priority to move it past that one');
+  const slots = its.map(i => i.order ?? 0).sort((a, b) => a - b);
+  its.forEach((i, k) => { if ((i.order ?? 0) !== slots[k]) patchItem(i.id, { order: slots[k] }); });
+  if (prioFirst(byName(first.listId)) && its.some((i, k) => k && prioRank(its[k - 1]) > prioRank(i))) toast('Change its priority to move it past that one');
 }
 function startListDrag(e) {
   const h = e.target.closest('[data-drag]'); if (!h) return;
@@ -1048,7 +1075,8 @@ function viewList(id) {
   if (l.kind === 'checklist') {
     const mine = pick ? act.filter(i => inSec(l, i, pick)) : act;
     const n = mine.filter(i => i.checked).length;
-    h += `<div class="ckBar"><span>${n} of ${mine.length} ticked${pick ? ' in ' + esc(pick) : ''}</span><span><button class="secBtn" data-act="photoAdd" data-id="${esc(id)}" data-sec="${esc(pick || '')}">📷 Photo</button><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button>${n || mine.some(i => (i.checklist || []).some(c => c.done)) ? `<button class="secBtn" data-act="resetChecklist" data-id="${esc(id)}">Reset</button>` : ''}</span></div>`;
+    const nSk = mine.filter(i => !i.checked && i.skipped).length;
+    h += `<div class="ckBar"><span>${n} of ${mine.length - nSk} ticked${pick ? ' in ' + esc(pick) : ''}${nSk ? `, ${nSk} skipped` : ''}</span><span><button class="secBtn" data-act="photoAdd" data-id="${esc(id)}" data-sec="${esc(pick || '')}">📷 Photo</button><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button>${n || nSk || mine.some(i => (i.checklist || []).some(c => c.done || c.skipped)) ? `<button class="secBtn" data-act="resetChecklist" data-id="${esc(id)}">Reset</button>` : ''}</span></div>`;
   } else if (l.kind === 'longterm') h += `<div class="ckBar"><span></span><button class="secBtn" data-act="addMany" data-id="${esc(id)}">Add many</button></div>`;
   if (l.kind === 'checklist') { const lp = photosOfSec(id, pick || ''); if (lp.length) h += `<div class="pstrip">${photoThumbs(lp, 'data-act')}</div>`; }
   // A list with sections shows each section with its items, still by date, and items with no section under Other.
@@ -1634,6 +1662,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     ${draft.staple || k === 'shopping' ? '' : `<div class="field"><label>Who it's for</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
     ${k === 'shopping' ? `<div class="field"><label>Store (optional)</label><select id="edStore"><option value="" ${itemStore(draft) ? '' : 'selected'}>Any store</option>${storeNames().map(n => `<option value="${esc(n)}" ${normStore(n) === normStore(itemStore(draft)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new">New store…</option></select></div>${itemStore(draft) && storeNames().length > 1 ? `<div class="field"><label>Also sold at</label><div class="alsoAt">${storeNames().filter(n => normStore(n) !== normStore(itemStore(draft))).map(n => `<label class="alsoChip"><input type="checkbox" data-also="${esc(n)}" ${(draft.alsoAt || []).some(z => normStore(z) === normStore(n)) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div></div>` : ''}` : `<div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>`}
     ${secChips(byName(draft.listId)) ? `<div class="field"><label>In which sections</label><div class="alsoAt">${listSections(byName(draft.listId)).map(s => `<label class="alsoChip"><input type="checkbox" data-insec="${esc(s)}" ${inSec(byName(draft.listId), draft, s) ? 'checked' : ''}> ${esc(s)}</label>`).join('')}</div></div>` : listSections(byName(draft.listId)).length ? `<div class="field"><label>Section</label><select id="edSection"><option value="" ${secOf(byName(draft.listId), draft.section) ? '' : 'selected'}>None (shows under Other)</option>${listSections(byName(draft.listId)).map(s => `<option value="${esc(s)}" ${normSec(s) === normSec(draft.section) ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : ''}
+    ${k === 'checklist' ? `<div class="field"><label><input type="checkbox" id="edOptional" ${draft.optional ? 'checked' : ''}> Optional, so it can be skipped</label></div>` : ''}
     ${k === 'shopping' ? `<div class="field"><label><input type="checkbox" id="edStaple" ${draft.staple ? 'checked' : ''}> Regular item (never ticked off)</label></div>` : ''}
     ${draft.staple || noDateKind(k) ? '' : `<div class="field"><label>${k === 'feast' ? "This year's date" : 'Date'}</label><div class="row2"><input type="date" id="edDate" value="${esc(draft.date || '')}">${k === 'cover' || k === 'birthday' || k === 'feast' ? '' : `<input type="time" id="edTime" value="${esc(draft.time || '')}">`}</div>
       ${draft.date ? '<button class="linkBtn" data-x="noDate">Remove date</button>' : ''}</div>`}
@@ -1644,7 +1673,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
       <div class="row2" id="edEveryRow" style="margin-top:8px;align-items:center${rep === 'ndays' ? '' : ';display:none'}"><span>Every</span><input type="number" id="edEvery" inputmode="numeric" min="2" max="99" value="${esc(String(draft.repeat?.n || 3))}"><select id="edUnit">${REP_UNITS.map(u => `<option value="${u}" ${(draft.repeat?.unit || 'days') === u ? 'selected' : ''}>${u}</option>`).join('')}</select></div>
       ${rep === 'weekdays' ? `<div class="days">${DOW.map((d, i) => `<button type="button" data-day="${i}" class="${(draft.repeat.days || []).includes(i) ? 'on' : ''}">${d}</button>`).join('')}</div>` : ''}</div>`}
     ${draft.staple || k === 'shopping' ? '' : `<div class="field"><label>Priority</label>${segHtml('priority', [['high', 'High'], ['normal', 'Normal'], ['low', 'Low']], draft.priority || 'normal')}</div>`}
-    <div class="field"><div class="clHead"><label>Items inside</label>${draft.checklist.length > 1 ? `<button type="button" class="secBtn" data-x="clOrder">${clOrder ? 'Finish' : 'Reorder'}</button>` : ''}</div><div id="clRows" data-box="${esc(draft.id)}">${draft.checklist.map((c, i) => `<div class="cl">${clOrder ? `<span class="reord"><button type="button" data-clup="${i}" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>▲</button><button type="button" data-cldn="${i}" aria-label="Move down" ${i === draft.checklist.length - 1 ? 'disabled' : ''}>▼</button></span>` : ''}<input type="checkbox" data-cl="${i}" ${c.done ? 'checked' : ''}><input type="text" data-clt="${i}" value="${esc(c.text)}"><button class="rm" data-clrm="${i}">×</button></div>`).join('')}</div>
+    <div class="field"><div class="clHead"><label>Items inside</label>${draft.checklist.length > 1 ? `<button type="button" class="secBtn" data-x="clOrder">${clOrder ? 'Finish' : 'Reorder'}</button>` : ''}</div><div id="clRows" data-box="${esc(draft.id)}">${draft.checklist.map((c, i) => `<div class="cl">${clOrder ? `<span class="reord"><button type="button" data-clup="${i}" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>▲</button><button type="button" data-cldn="${i}" aria-label="Move down" ${i === draft.checklist.length - 1 ? 'disabled' : ''}>▼</button></span>` : ''}<input type="checkbox" data-cl="${i}" ${c.done ? 'checked' : ''}><input type="text" data-clt="${i}" value="${esc(c.text)}">${clOrder ? '' : `<button type="button" class="optChip ${c.optional ? 'on' : ''}" data-clopt="${i}" aria-pressed="${c.optional ? 'true' : 'false'}">Optional</button>`}<button class="rm" data-clrm="${i}">×</button></div>`).join('')}</div>
       <div class="cl"><textarea id="clNew" rows="1" placeholder="Add an item, or paste several lines"></textarea><button class="linkBtn" data-x="clAdd">Add</button></div></div>
     <div class="field"><label>Notes</label><textarea id="edNotes">${esc(draft.notes || '')}</textarea><button type="button" class="linkBtn" data-x="notesToSteps">Turn note lines into items</button></div>
     <div class="field"><label>Photos</label>${(() => { const vp = viewPid && S.photos.find(p => p.id === viewPid); return vp ? `<img class="pbig" src="${vp.data}" alt=""><div class="row2"><button type="button" class="linkBtn" data-x="photoClose">Back to photos</button><button type="button" class="linkBtn" data-x="photoDel">Delete photo</button></div>` : ''; })()}<div class="pstrip">${photoThumbs(photosOfItem(draft.id), 'data-x')}<button type="button" class="pthumb padd" data-x="photoAdd" aria-label="Add a photo">📷<span>Add</span></button></div></div>
@@ -1717,6 +1746,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
       if (!draft.store || !draft.alsoAt?.length) draft.alsoAt = null;
     }
     if (v('edSection')) draft.section = v('edSection').value || null;
+    if (v('edOptional')) { if (v('edOptional').checked) draft.optional = true; else if (draft.optional) { draft.optional = false; draft.skipped = false; } }
     {
       const ticks = [...document.querySelectorAll('#sheet [data-insec]')];
       if (ticks.length) {
@@ -1796,6 +1826,11 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     if (b.dataset.day !== undefined) {
       grab(); const d = +b.dataset.day; const days = new Set(draft.repeat?.days || []);
       days.has(d) ? days.delete(d) : days.add(d); draft.repeat = { type: 'weekdays', days: [...days].sort() }; draw(); return;
+    }
+    if (b.dataset.clopt !== undefined) {
+      grab(); const c = draft.checklist[+b.dataset.clopt];
+      if (c) { if (c.optional) { delete c.optional; delete c.skipped; } else c.optional = true; }
+      draw(); return;
     }
     if (b.dataset.clup !== undefined || b.dataset.cldn !== undefined) {
       grab(); const i = +(b.dataset.clup ?? b.dataset.cldn); const j = b.dataset.clup !== undefined ? i - 1 : i + 1;
@@ -2408,16 +2443,19 @@ function resetChecklist(id) {
   const l = byName(id);
   const pick = pickedSec(l);
   // Reset unticks the items and the steps inside them, so the whole checklist is fresh for next time.
-  const stepsOn = i => (i.checklist || []).some(c => c.done);
-  const on = activeItems().filter(i => i.listId === id && (i.checked || stepsOn(i)) && (!pick || inSec(l, i, pick)));
+  // Skips are cleared too.
+  const stepsOn = i => (i.checklist || []).some(c => c.done || c.skipped);
+  const on = activeItems().filter(i => i.listId === id && (i.checked || i.skipped || stepsOn(i)) && (!pick || inSec(l, i, pick)));
   if (!on.length) return;
   const nItems = on.filter(i => i.checked).length;
   const nSteps = on.reduce((n, i) => n + (i.checklist || []).filter(c => c.done).length, 0);
-  const what = [nItems ? `${nItems} item${nItems > 1 ? 's' : ''}` : '', nSteps ? `${nSteps} item${nSteps > 1 ? 's' : ''} inside items` : ''].filter(Boolean).join(' and ');
-  if (!confirm(`Untick ${what} in ${pick || l?.name || 'this list'}?`)) return;
-  const was = on.map(i => ({ id: i.id, checked: !!i.checked, checkedBy: i.checkedBy || null, checklist: JSON.parse(JSON.stringify(i.checklist || [])) }));
-  on.forEach(i => patchItem(i.id, { checked: false, checkedBy: null, ...(stepsOn(i) ? { checklist: i.checklist.map(c => ({ ...c, done: false })) } : {}) }));
-  toast(`Unticked ${what}`, () => was.forEach(w => patchItem(w.id, { checked: w.checked, checkedBy: w.checkedBy, checklist: w.checklist })));
+  const nSkip = on.filter(i => i.skipped && !i.checked).length + on.reduce((n, i) => n + (i.checklist || []).filter(c => c.skipped && !c.done).length, 0);
+  const ticks = [nItems ? `${nItems} item${nItems > 1 ? 's' : ''}` : '', nSteps ? `${nSteps} item${nSteps > 1 ? 's' : ''} inside items` : ''].filter(Boolean).join(' and ');
+  const what = ticks ? ticks + (nSkip ? `, and clear ${nSkip} skipped` : '') : `${nSkip} skipped`;
+  if (!confirm(`${ticks ? 'Untick' : 'Clear'} ${what} in ${pick || l?.name || 'this list'}?`)) return;
+  const was = on.map(i => ({ id: i.id, checked: !!i.checked, checkedBy: i.checkedBy || null, skipped: !!i.skipped, checklist: JSON.parse(JSON.stringify(i.checklist || [])) }));
+  on.forEach(i => patchItem(i.id, { checked: false, checkedBy: null, skipped: false, ...(stepsOn(i) ? { checklist: i.checklist.map(c => { const z = { ...c, done: false }; delete z.skipped; return z; }) } : {}) }));
+  toast(`${ticks ? 'Unticked' : 'Cleared'} ${what}`, () => was.forEach(w => patchItem(w.id, { checked: w.checked, checkedBy: w.checkedBy, skipped: w.skipped, checklist: w.checklist })));
   render();
 }
 // Reads pasted text: one entry per line, and a line ending in a colon starts a section.
@@ -2530,9 +2568,16 @@ function handleItemClick(e, inSheet = false) {
   if (act === 'step') {
     const i = +e.target.closest('[data-act]').dataset.i;
     const cl = (it.checklist || []).map(c => ({ ...c }));
-    if (cl[i]) { cl[i].done = !cl[i].done; patchItem(it.id, { checklist: cl }); if (cl[i].done && cl.every(c => c.done)) toast("Everything inside is ticked. Tick the item off when it's done"); render(); }
+    if (cl[i]) { cl[i].done = !cl[i].done; if (cl[i].done) delete cl[i].skipped; patchItem(it.id, { checklist: cl }); if (cl[i].done && cl.every(c => c.done || c.skipped)) toast("Everything inside is ticked. Tick the item off when it's done"); render(); }
     return true;
   }
+  if (act === 'stepSkip') {
+    const i = +e.target.closest('[data-act]').dataset.i;
+    const cl = (it.checklist || []).map(c => ({ ...c }));
+    if (cl[i]) { if (cl[i].skipped) delete cl[i].skipped; else cl[i].skipped = true; patchItem(it.id, { checklist: cl }); render(); }
+    return true;
+  }
+  if (act === 'skip') { patchItem(it.id, { skipped: !it.skipped }); render(); return true; }
   if (it.trip && (act === 'open' || !act)) {
     if (inSheet) closeSheet();
     if (S.view === 'shop' && !inSheet && !it.done) openTrip(it); else goShop(itemStore(it));
@@ -2542,15 +2587,13 @@ function handleItemClick(e, inSheet = false) {
   return true;
 }
 function moveItem(it, dir) {
-  // Dated items keep their date order, so in an ordinary list only the undated ones move.
-  const all = noDateKind(byName(it.listId)?.kind);
-  const ml = byName(it.listId); const mp = pickedSec(ml);
-  const arr = activeItems().filter(i => i.listId === it.listId && !i.staple && !i.trip && (all || !i.date) && (!mp || inSec(ml, i, mp))).sort((a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0));
+  uniqueOrders(it.listId);
+  const arr = shownForOrder(it.listId);
   const i = arr.findIndex(z => z.id === it.id); const j = dir === 'up' ? i - 1 : i + 1;
-  if (j < 0 || j >= arr.length) return;
-  if (prioRank(arr[i]) !== prioRank(arr[j])) { toast('Change its priority to move it past that one'); return; }
+  if (i < 0 || j < 0 || j >= arr.length) return;
+  if (prioFirst(byName(it.listId)) && prioRank(arr[i]) !== prioRank(arr[j])) { toast('Change its priority to move it past that one'); return; }
   const a = arr[i].order ?? 0; const b = arr[j].order ?? 0;
-  patchItem(arr[i].id, { order: b }); patchItem(arr[j].id, { order: a === b ? a + (dir === 'up' ? 1 : -1) : a });
+  patchItem(arr[i].id, { order: b }); patchItem(arr[j].id, { order: a });
   render();
 }
 function calMove(dir) {
@@ -2654,7 +2697,8 @@ function bind() {
     if (a === 'editStaple') { const st = S.items.get(b.dataset.id); if (st) openEditor(st); }
     if (a === 'photoAdd') { const sec = b.dataset.sec || ''; pickPhoto({ listId: b.dataset.id, sec }, () => render()); return; }
     if (a === 'photoView') { openPhoto(b.dataset.pid); return; }
-    if (a === 'secPick') { setPickedSec(S.listId, b.dataset.sec || ''); S.reorder = false; render(); return; }
+    // Reorder stays on when another trip is picked, so each trip can be put in order in one go.
+    if (a === 'secPick') { setPickedSec(S.listId, b.dataset.sec || ''); render(); return; }
     if (a === 'secNew') { newSection(b.dataset.id); return; }
     if (a === 'shopStore') { S.addStore = b.dataset.store || ''; LS.set('addStore', S.addStore); render(); }
     if (a === 'editStores') openStores();
