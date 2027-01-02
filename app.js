@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.32';
+const APP_VERSION = '1.33';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -614,6 +614,22 @@ const inSec = (l, i, s) => itemSecs(l, i).some(x => normSec(x) === normSec(s));
 const secChips = l => !!l && l.kind === 'checklist' && listSections(l).length > 0;
 const secPicks = () => { try { return JSON.parse(LS.get('secPick') || '{}') || {}; } catch (e) { return {}; } };
 const pickedSec = l => secChips(l) ? secOf(l, secPicks()[l.id]) : null;
+// Bags inside a trip: each trip of a checklist has its own bags, and an item sits in one bag per trip.
+// The list keeps { trip: [bags] } and each item keeps { trip: bag }, both keyed by the trip's name.
+const bagKey = s => normSec(s);
+function bagsOf(l, sec) { return sec && Array.isArray(l?.bags?.[bagKey(sec)]) ? l.bags[bagKey(sec)] : []; }
+function bagOf(l, it, sec) { const b = it?.bags?.[bagKey(sec)]; return b ? bagsOf(l, sec).find(x => normSec(x) === normSec(b)) || null : null; }
+const bagMode = l => { const p = pickedSec(l); return p && bagsOf(l, p).length ? p : null; };
+const bagSuggest = sec => /tesla|camp|car|road/i.test(sec) ? ['Car boot', 'On person'] : ['Suitcase', 'Carry-on', 'On person'];
+function setItemBag(it, sec, bag) {
+  const m = { ...(it.bags || {}) };
+  if (bag) m[bagKey(sec)] = bag; else delete m[bagKey(sec)];
+  patchItem(it.id, { bags: m });
+}
+function saveBags(listId, sec, arr) {
+  const l = byName(listId); if (!l) return;
+  saveList({ ...l, bags: { ...(l.bags || {}), [bagKey(sec)]: arr } });
+}
 function setPickedSec(id, s) { const p = secPicks(); if (s) p[id] = s; else delete p[id]; LS.set('secPick', JSON.stringify(p)); }
 // Puts an item in one more section of its list; its first section stays as it was.
 function addToSec(i, s) {
@@ -778,6 +794,8 @@ function itemRow(it, opts = {}) {
     meta.push(it.done || opts.noSteps ? `<span>${cnt}</span>` : `<button class="stepsBtn" data-act="steps" aria-expanded="${stepsOpen ? 'true' : 'false'}">${cnt} ${it.checklist.length === 1 ? 'item' : 'items'} ${stepsOpen ? '▴' : '▾'}</button>`);
   }
   { const np = photosOfItem(it.id).length; if (np) meta.push(`<span>📷 ${np}</span>`); }
+  // In a trip with bags, a small label says which bag it's in; tapping it picks another.
+  if (opts.bagSec && !it.done && !S.reorder) { const bg = bagOf(l, it, opts.bagSec); meta.unshift(`<button class="bagLbl ${bg ? '' : 'none'}" data-act="bag">🎒 ${esc(bg || 'Pick a bag')}</button>`); }
   if (it.owner && it.owner !== 'shared' && !it.done) meta.push(`<span><i class="dot" style="background:${ownerColor(it.owner, true)}"></i> ${esc(ownerName(it.owner))}</span>`);
   // The start of the note, on the same small line. Its lines are joined, and "…" shows where it is cut.
   if (it.notes) {
@@ -972,9 +990,11 @@ function viewListsEdit() {
 // In a checklist only the order counts; in other lists priority sorts first.
 const prioFirst = l => !l || l.kind !== 'checklist';
 const ordCmp = l => prioFirst(l) ? (a, b) => prioRank(a) - prioRank(b) || (a.order ?? 0) - (b.order ?? 0) : (a, b) => (a.order ?? 0) - (b.order ?? 0);
-function shownForOrder(listId) {
+function shownForOrder(listId, it = null) {
   const l = byName(listId); const all = !l || noDateKind(l.kind); const mp = pickedSec(l);
-  return activeItems().filter(i => (l ? i.listId === l.id : !byName(i.listId)) && !i.staple && !i.trip && matchesFilter(i) && (all || !i.date) && (!mp || inSec(l, i, mp))).sort(ordCmp(l));
+  // In a trip with bags, an item moves among the items in its own bag.
+  const bm = l?.kind === 'checklist' ? bagMode(l) : null; const myBag = bm && it ? bagOf(l, it, bm) : null;
+  return activeItems().filter(i => (l ? i.listId === l.id : !byName(i.listId)) && !i.staple && !i.trip && matchesFilter(i) && (all || !i.date) && (!mp || inSec(l, i, mp)) && (!bm || !it || bagOf(l, i, bm) === myBag)).sort(ordCmp(l));
 }
 // Two items with the same order can't be swapped, so first give every item in the list its own number, keeping how they show now.
 function uniqueOrders(listId) {
@@ -1081,6 +1101,9 @@ function viewList(id) {
   if (l.kind === 'checklist') { const lp = photosOfSec(id, pick || ''); if (lp.length) h += `<div class="pstrip">${photoThumbs(lp, 'data-act')}</div>`; }
   // A list with sections shows each section with its items, still by date, and items with no section under Other.
   const secs = listSections(l);
+  // A picked trip with bags shows a heading for each bag, with Not sorted yet first.
+  const bm = l.kind === 'checklist' ? bagMode(l) : null;
+  if (bm) { h += bagGroups(l, bm, act.filter(i => inSec(l, i, bm))); return h + doneSection(all, id); }
   if (secs.length && !S.reorder) {
     const groups = secs.map(s => ({ name: s, items: [] })); const other = { name: 'Other', items: [] };
     // An item in more than one section shows in each. With a section picked, only that section shows.
@@ -1091,7 +1114,9 @@ function viewList(id) {
       : (a, b) => (a.date ? 0 : 1) - (b.date ? 0 : 1) || sortByDate(a, b);
     const row = i => l.kind === 'feast' && !i.date ? itemRow(i, { right: `<button class="rowBtn" data-act="open">Set date</button>` }) : itemRow(i);
     const shown = [...groups, other].filter(g => g.items.length);
-    shown.forEach((g, n) => { h += sec(`${g.name} (${g.items.length})`, n === 0 && noDateKind(l.kind) && act.length > 1 ? `<button class="secBtn" data-act="toggleReorder">Reorder</button>` : '') + card(g.items.sort(ord).map(row)); });
+    const bagBtn = pick && l.kind === 'checklist' ? `<button class="secBtn" data-act="bagEdit" data-id="${esc(id)}">🎒 Bags</button>` : '';
+    shown.forEach((g, n) => { h += sec(`${g.name} (${g.items.length})`, n === 0 ? `<span class="secBtns">${bagBtn}${noDateKind(l.kind) && act.length > 1 ? `<button class="secBtn" data-act="toggleReorder">Reorder</button>` : ''}</span>` : '') + card(g.items.sort(ord).map(row)); });
+    if (!shown.length && bagBtn) h += sec(pick, bagBtn);
     if (!shown.length) h += `<div class="empty">${pick ? `Nothing in ${esc(pick)} yet. Add lets you type one thing, and Add many lets you paste a whole list.` : 'Nothing here yet.'}</div>`;
     return h + doneSection(all, id);
   }
@@ -1136,6 +1161,24 @@ function viewList(id) {
   if (dated.length) h += sec('With a date') + card(dated.map(i => itemRow(i)));
   if (undated.length || !dated.length) h += sec(dated.length ? 'No date' : 'To do', undated.length > 1 ? `<button class="secBtn" data-act="toggleReorder">${S.reorder ? 'Finish' : 'Reorder'}</button>` : '') + card(undated.map(i => itemRow(i, { right: reordBtns() })), 'Nothing here yet.');
   return h + doneSection(all, id);
+}
+function bagGroups(l, pick, items) {
+  const bags = bagsOf(l, pick); const ord = (a, b) => (a.order ?? 0) - (b.order ?? 0);
+  const groups = [{ name: '', items: [] }, ...bags.map(b => ({ name: b, items: [] }))];
+  for (const i of items) { const b = bagOf(l, i, pick); (b ? groups.find(g => g.name === b) : groups[0]).items.push(i); }
+  let h = ''; let first = true;
+  for (const g of groups) {
+    if (!g.name && !g.items.length) continue;
+    const live = g.items.filter(i => i.checked || !i.skipped); const t = live.filter(i => i.checked).length;
+    const title = g.name ? `${g.name} · ${t} of ${live.length}` : `Not sorted yet (${g.items.length})`;
+    const btns = [];
+    if (first) { btns.push(`<button class="secBtn" data-act="bagEdit" data-id="${esc(l.id)}">🎒 Bags</button>`); if (items.length > 1) btns.push(`<button class="secBtn" data-act="toggleReorder">${S.reorder ? 'Finish' : 'Reorder'}</button>`); }
+    if (g.name && !S.reorder) btns.push(`<button class="secBtn" data-act="bagAdd" data-id="${esc(l.id)}" data-bag="${esc(g.name)}" aria-label="Add to ${esc(g.name)}">+ Add</button>`);
+    h += sec(title, btns.length ? `<span class="secBtns">${btns.join('')}</span>` : '');
+    h += card(g.items.sort(ord).map(i => itemRow(i, { bagSec: pick, right: reordBtns() })), g.name ? `Nothing in ${g.name} yet. Tap the bag label on an item to put it here.` : '');
+    first = false;
+  }
+  return h;
 }
 function shopTabs() {
   const t = S.shopTab === 'recipes' ? 'recipes' : 'list';
@@ -1661,7 +1704,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     <div class="field"><div class="edq"><div class="qhl" id="edTitle_hl" aria-hidden="true"></div><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}" autocomplete="off"></div><div class="qchips" id="edTitle_chips"></div></div>
     ${draft.staple || k === 'shopping' ? '' : `<div class="field"><label>Who it's for</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
     ${k === 'shopping' ? `<div class="field"><label>Store (optional)</label><select id="edStore"><option value="" ${itemStore(draft) ? '' : 'selected'}>Any store</option>${storeNames().map(n => `<option value="${esc(n)}" ${normStore(n) === normStore(itemStore(draft)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new">New store…</option></select></div>${itemStore(draft) && storeNames().length > 1 ? `<div class="field"><label>Also sold at</label><div class="alsoAt">${storeNames().filter(n => normStore(n) !== normStore(itemStore(draft))).map(n => `<label class="alsoChip"><input type="checkbox" data-also="${esc(n)}" ${(draft.alsoAt || []).some(z => normStore(z) === normStore(n)) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div></div>` : ''}` : `<div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>`}
-    ${secChips(byName(draft.listId)) ? `<div class="field"><label>In which sections</label><div class="alsoAt">${listSections(byName(draft.listId)).map(s => `<label class="alsoChip"><input type="checkbox" data-insec="${esc(s)}" ${inSec(byName(draft.listId), draft, s) ? 'checked' : ''}> ${esc(s)}</label>`).join('')}</div></div>` : listSections(byName(draft.listId)).length ? `<div class="field"><label>Section</label><select id="edSection"><option value="" ${secOf(byName(draft.listId), draft.section) ? '' : 'selected'}>None (shows under Other)</option>${listSections(byName(draft.listId)).map(s => `<option value="${esc(s)}" ${normSec(s) === normSec(draft.section) ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : ''}
+    ${secChips(byName(draft.listId)) ? `<div class="field"><label>In which sections</label><div class="alsoAt">${listSections(byName(draft.listId)).map(s => `<label class="alsoChip"><input type="checkbox" data-insec="${esc(s)}" ${inSec(byName(draft.listId), draft, s) ? 'checked' : ''}> ${esc(s)}</label>${bagsOf(byName(draft.listId), s).length ? `<select class="bagSel" data-bagfor="${esc(s)}" aria-label="Bag in ${esc(s)}"><option value="">🎒 Not sorted yet</option>${bagsOf(byName(draft.listId), s).map(b => `<option value="${esc(b)}" ${bagOf(byName(draft.listId), draft, s) === b ? 'selected' : ''}>🎒 ${esc(b)}</option>`).join('')}</select>` : ''}`).join('')}</div></div>` : listSections(byName(draft.listId)).length ? `<div class="field"><label>Section</label><select id="edSection"><option value="" ${secOf(byName(draft.listId), draft.section) ? '' : 'selected'}>None (shows under Other)</option>${listSections(byName(draft.listId)).map(s => `<option value="${esc(s)}" ${normSec(s) === normSec(draft.section) ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : ''}
     ${k === 'checklist' ? `<div class="field"><label><input type="checkbox" id="edOptional" ${draft.optional ? 'checked' : ''}> Optional, so it can be skipped</label></div>` : ''}
     ${k === 'shopping' ? `<div class="field"><label><input type="checkbox" id="edStaple" ${draft.staple ? 'checked' : ''}> Regular item (never ticked off)</label></div>` : ''}
     ${draft.staple || noDateKind(k) ? '' : `<div class="field"><label>${k === 'feast' ? "This year's date" : 'Date'}</label><div class="row2"><input type="date" id="edDate" value="${esc(draft.date || '')}">${k === 'cover' || k === 'birthday' || k === 'feast' ? '' : `<input type="time" id="edTime" value="${esc(draft.time || '')}">`}</div>
@@ -1753,6 +1796,16 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
         const on = ticks.filter(c => c.checked).map(c => c.dataset.insec);
         const first = on.find(s => normSec(s) === normSec(draft.section)) || on[0] || null;
         draft.section = first; draft.alsoIn = on.filter(s => s !== first);
+      }
+    }
+    {
+      // The bag for each trip, chosen beside it.
+      const sels = [...document.querySelectorAll('#sheet [data-bagfor]')];
+      if (sels.length) {
+        const m = { ...(draft.bags || {}) };
+        sels.forEach(el => { const k = bagKey(el.dataset.bagfor); if (el.value) m[k] = el.value; else delete m[k]; });
+        const same = JSON.stringify(Object.entries(m).sort()) === JSON.stringify(Object.entries(draft.bags || {}).sort());
+        if (!same) draft.bags = m;
       }
     }
     if (draft.alsoIn && (!draft.section || !secChips(byName(draft.listId)))) draft.alsoIn = null;
@@ -2464,7 +2517,7 @@ function readMany(text, l, start = '') {
   const have = new Map(activeItems().filter(i => i.listId === l.id).map(i => [normSec(i.title), i]));
   const known = listSections(l);
   const share = l.kind === 'checklist';
-  const out = []; const newSecs = []; const links = []; let skipped = 0; let sec = start || '';
+  const out = []; const newSecs = []; const links = []; const already = []; let skipped = 0; let sec = start || '';
   const seen = new Set();
   for (const t of pasteLines(text)) {
     const m = t.match(/^(.{1,40}?)\s*:$/);
@@ -2478,12 +2531,95 @@ function readMany(text, l, start = '') {
       const secsNow = got ? [got.section, ...(got.alsoIn || [])].map(normSec) : [];
       if (share && sec && !secsNow.includes(normSec(sec)) && !(dup && normSec(dup.section) === normSec(sec))) {
         if (got) links.push({ item: got, section: sec }); else (dup.more = dup.more || []).push(sec);
-      } else skipped++;
+      } else { skipped++; if (got && sec) already.push(got); }
       continue;
     }
     out.push({ title: t, section: sec || null });
   }
-  return { out, newSecs, skipped, links };
+  return { out, newSecs, skipped, links, already };
+}
+// Picks the bag an item goes in, for the trip that's picked.
+function openBagPick(it) {
+  const l = byName(it.listId); const pick = pickedSec(l); if (!pick) return;
+  const cur = bagOf(l, it, pick);
+  openSheet(`<div class="sheetHead"><h3>Which bag?</h3><button class="iconBtn" data-x="close">✕</button></div>
+    <p class="note">${esc(it.title)} in ${esc(pick)}. Other trips keep their own bag for it.</p>
+    <div class="card">${[...bagsOf(l, pick), ''].map(b => `<button class="listRow ${normSec(b) === normSec(cur || '') ? 'on' : ''}" data-bagpick="${esc(b)}"><span class="li">${b ? '🎒' : '📥'}</span><span class="ln">${esc(b || 'Not sorted yet')}</span><span class="lc">${normSec(b) === normSec(cur || '') ? '✓' : ''}</span></button>`).join('')}</div>
+    <div class="btns"><button class="btn light" data-x="bagEdit">Change the bags</button></div>`, sh => {
+    sh.onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.x === 'close') { closeSheet(); return; }
+      if (b.dataset.x === 'bagEdit') { closeSheet(); openBags(l.id); return; }
+      if (b.dataset.bagpick === undefined) return;
+      const bag = b.dataset.bagpick || null;
+      const now = S.items.get(it.id); if (!now) return;
+      closeSheet();
+      if (normSec(bag || '') === normSec(cur || '')) return;
+      setItemBag(now, pick, bag); render();
+      toast(bag ? `${it.title} is in ${bag}` : `${it.title} is in Not sorted yet`, () => { const z = S.items.get(it.id); if (z) { setItemBag(z, pick, cur); render(); } });
+    };
+  });
+}
+// Each trip's bags: add, rename, move and remove. A trip with none starts with a suggested set.
+function openBags(listId) {
+  const l0 = byName(listId); const pick = pickedSec(l0); if (!pick) return;
+  const fresh = !bagsOf(l0, pick).length;
+  if (fresh) saveBags(listId, pick, bagSuggest(pick));
+  const bags = () => bagsOf(byName(listId), pick);
+  const itemsIn = name => activeItems().filter(i => i.listId === listId && normSec(i.bags?.[bagKey(pick)] || '') === normSec(name));
+  const rename = (old, nu) => {
+    saveBags(listId, pick, bags().map(b => b === old ? nu : b));
+    itemsIn(old).forEach(i => setItemBag(i, pick, nu));
+  };
+  // Typed names are kept when anything else is pressed and when the box closes.
+  const commitNames = () => {
+    const inputs = [...document.querySelectorAll('#sheet [data-bagi]')];
+    inputs.forEach(el => {
+      const old = bags()[+el.dataset.bagi]; const nu = (el.value || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+      if (!old || !nu || nu === old) return;
+      if (bags().some(b => b !== old && normSec(b) === normSec(nu))) { toast(`There's already a bag called ${nu}`); return; }
+      rename(old, nu);
+    });
+  };
+  const draw = () => {
+    const bs = bags();
+    $('#sheet').innerHTML = `<div class="sheetHead"><h3>Bags for ${esc(pick)}</h3><button class="iconBtn" data-x="close">✕</button></div>
+      <p class="note">${fresh ? 'I started you with these. Rename, move or remove any of them.' : `These are only for ${esc(pick)}. Other trips have their own bags.`}</p>
+      ${bs.length ? `<div class="card">${bs.map((b, i) => `<div class="bagRow"><input type="text" data-bagi="${i}" value="${esc(b)}" aria-label="Bag name"><span class="reord"><button type="button" data-bup="${i}" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>▲</button><button type="button" data-bdn="${i}" aria-label="Move down" ${i === bs.length - 1 ? 'disabled' : ''}>▼</button></span><button type="button" class="rm" data-brm="${i}" aria-label="Remove">×</button></div>`).join('')}</div>` : `<div class="empty">No bags, so ${esc(pick)} shows as one list.</div>`}
+      <div class="addRow"><input type="text" id="bagNew" placeholder="Add a bag, e.g. Backpack" autocomplete="off"><button type="button" class="btn light sm" data-x="bagNew">Add</button></div>
+      <div class="btns"><button class="btn" data-x="close">Done</button></div>`;
+  };
+  openSheet('', () => {
+    draw();
+    sheetOnClose = () => { commitNames(); render(); };
+    $('#sheet').onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.x === 'close') { closeSheet(); return; }
+      commitNames();
+      const bs = bags();
+      if (b.dataset.x === 'bagNew') {
+        const nm = (document.getElementById('bagNew')?.value || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+        if (!nm) return;
+        if (bs.some(z => normSec(z) === normSec(nm))) { toast(`There's already a bag called ${nm}`); return; }
+        saveBags(listId, pick, [...bs, nm]); draw(); render(); setTimeout(() => document.getElementById('bagNew')?.focus(), 30); return;
+      }
+      if (b.dataset.bup !== undefined || b.dataset.bdn !== undefined) {
+        const i = +(b.dataset.bup ?? b.dataset.bdn); const j = b.dataset.bup !== undefined ? i - 1 : i + 1;
+        if (j < 0 || j >= bs.length) return;
+        const arr = [...bs]; [arr[i], arr[j]] = [arr[j], arr[i]]; saveBags(listId, pick, arr); draw(); render(); return;
+      }
+      if (b.dataset.brm !== undefined) {
+        const name = bs[+b.dataset.brm]; if (!name) return;
+        const its = itemsIn(name);
+        saveBags(listId, pick, bs.filter(z => z !== name)); its.forEach(i => setItemBag(i, pick, null));
+        draw(); render();
+        toast(its.length ? `${name} removed. Its ${its.length} item${its.length > 1 ? 's are' : ' is'} in Not sorted yet` : `${name} removed`, () => {
+          saveBags(listId, pick, bs); its.forEach(i => { const z = S.items.get(i.id); if (z) setItemBag(z, pick, name); });
+          if (boxShows(`Bags for ${esc(pick)}`)) draw(); render();
+        });
+      }
+    };
+  });
 }
 // + New on the section chips adds a section, like a new trip, and picks it.
 function newSection(id) {
@@ -2494,11 +2630,12 @@ function newSection(id) {
   if (!have) { if (listSections(l).length >= 20) { toast('A list can have up to 20 sections'); return; } saveList({ ...l, sections: [...listSections(l), name] }); }
   setPickedSec(id, have || name); render();
 }
-function openAddMany(listId, text = '') {
+function openAddMany(listId, text = '', bag = '') {
   const l = byName(listId);
   if (!l) return;
   const pick = pickedSec(l);
-  openSheet(`<div class="sheetHead"><h3>Add many to ${esc(pick || l.name)}</h3><button class="iconBtn" data-x="close">✕</button></div>
+  if (!pick || !bagsOf(l, pick).includes(bag)) bag = '';
+  openSheet(`<div class="sheetHead"><h3>Add ${bag ? '' : 'many '}to ${esc(pick || l.name)}${bag ? ' · ' + esc(bag) : ''}</h3><button class="iconBtn" data-x="close">✕</button></div>
     <p class="note">${pick ? `Paste or type one thing per line. They go in ${esc(pick)}. Anything already in another section of ${esc(l.name)} is added to ${esc(pick)} too, not copied.` : secChips(l) ? `Paste or type one thing per line. A line ending in a colon, like ${esc(listSections(l)[0])}:, puts the lines under it in that section. Tap a section at the top of ${esc(l.name)} to add straight to it.` : 'Paste or type one thing per line. A line ending in a colon, like Toiletries:, starts a section for the lines under it.'}</p>
     <div class="field"><textarea id="amText" rows="10" placeholder="${esc('Passport\nPhone charger\nToiletries:\nToothbrush\nSunscreen')}">${esc(text)}</textarea></div>
     <p class="note" id="amCount"></p>
@@ -2521,10 +2658,13 @@ function openAddMany(listId, text = '') {
       if (x === 'close') closeSheet();
       if (x !== 'amSave') return;
       const r = readMany($('#amText').value, l, pick);
-      if (!r.out.length && !r.links.length) { toast(r.skipped ? 'Those are all there already' : 'Nothing to add yet'); return; }
+      if (!r.out.length && !r.links.length && !(bag && r.already.length)) { toast(r.skipped ? 'Those are all there already' : 'Nothing to add yet'); return; }
       if (r.newSecs.length) saveList({ ...l, sections: [...(Array.isArray(l.sections) ? l.sections : []), ...r.newSecs] });
       const base = Date.now();
-      r.out.forEach((p, k) => saveItem(newItem({ listId: l.id, title: p.title, order: base + k, ...(p.section ? { section: p.section } : {}), ...(p.more ? { alsoIn: p.more } : {}) })));
+      // From a bag's + Add, what goes in this trip goes in that bag, including things already in the trip.
+      const inBag = sec => bag && normSec(sec || '') === normSec(pick);
+      r.out.forEach((p, k) => saveItem(newItem({ listId: l.id, title: p.title, order: base + k, ...(p.section ? { section: p.section } : {}), ...(p.more ? { alsoIn: p.more } : {}), ...(inBag(p.section) ? { bags: { [bagKey(pick)]: bag } } : {}) })));
+      if (bag) { for (const k of r.links) if (inBag(k.section)) setItemBag(S.items.get(k.item.id) || k.item, pick, bag); for (const it of r.already || []) setItemBag(S.items.get(it.id) || it, pick, bag); }
       // One change per shared item, with every section it joins.
       const joins = new Map();
       for (const k of r.links) { const j = joins.get(k.item.id) || { item: k.item, secs: [] }; j.secs.push(k.section); joins.set(k.item.id, j); }
@@ -2536,7 +2676,8 @@ function openAddMany(listId, text = '') {
       const bits = [];
       if (r.out.length) bits.push(`Added ${r.out.length}`);
       if (r.links.length) bits.push(`${bits.length ? 'shared' : 'Shared'} ${r.links.length} already in another section`);
-      toast(`${bits.join(', ')} to ${pick || l.name}${r.skipped ? `. ${r.skipped} were already there` : ''}`);
+      if (bag) { const n = r.out.length + r.links.length + r.already.length; toast(`${n} put in ${bag}${r.already.length ? `, ${r.already.length} of them already in ${pick}` : ''}`); }
+      else toast(`${bits.join(', ')} to ${pick || l.name}${r.skipped ? `. ${r.skipped} were already there` : ''}`);
       render();
     };
   });
@@ -2578,6 +2719,7 @@ function handleItemClick(e, inSheet = false) {
     return true;
   }
   if (act === 'skip') { patchItem(it.id, { skipped: !it.skipped }); render(); return true; }
+  if (act === 'bag') { openBagPick(it); return true; }
   if (it.trip && (act === 'open' || !act)) {
     if (inSheet) closeSheet();
     if (S.view === 'shop' && !inSheet && !it.done) openTrip(it); else goShop(itemStore(it));
@@ -2588,7 +2730,7 @@ function handleItemClick(e, inSheet = false) {
 }
 function moveItem(it, dir) {
   uniqueOrders(it.listId);
-  const arr = shownForOrder(it.listId);
+  const arr = shownForOrder(it.listId, it);
   const i = arr.findIndex(z => z.id === it.id); const j = dir === 'up' ? i - 1 : i + 1;
   if (i < 0 || j < 0 || j >= arr.length) return;
   if (prioFirst(byName(it.listId)) && prioRank(arr[i]) !== prioRank(arr[j])) { toast('Change its priority to move it past that one'); return; }
@@ -2700,6 +2842,8 @@ function bind() {
     // Reorder stays on when another trip is picked, so each trip can be put in order in one go.
     if (a === 'secPick') { setPickedSec(S.listId, b.dataset.sec || ''); render(); return; }
     if (a === 'secNew') { newSection(b.dataset.id); return; }
+    if (a === 'bagEdit') { openBags(b.dataset.id); return; }
+    if (a === 'bagAdd') { openAddMany(b.dataset.id, '', b.dataset.bag); return; }
     if (a === 'shopStore') { S.addStore = b.dataset.store || ''; LS.set('addStore', S.addStore); render(); }
     if (a === 'editStores') openStores();
     if (a === 'planTrip') openTrip(null);

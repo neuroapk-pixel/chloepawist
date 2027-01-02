@@ -365,3 +365,15 @@ h2.sec.overdue { color: var(--danger); }
 .stepRow .optTag { margin-left: 6px; }
 .optChip { flex: none; border: 1px solid var(--line); background: none; color: var(--ink3); border-radius: 999px; font-size: 12px; min-height: 32px; padding: 2px 8px; }
 .optChip.on { color: var(--accent); border-color: var(--accent); }
+/* 1.33: bags inside a trip */
+.bagLbl { border: 1px solid var(--line); background: var(--bg); color: var(--ink2); border-radius: 999px; font-size: 12px; min-height: 28px; padding: 1px 9px; }
+.bagLbl.none { color: var(--accent); border-color: var(--accent); }
+.bagRow { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.bagRow:last-child { border-bottom: none; }
+.bagRow input[type=text] { flex: 1; min-width: 0; }
+.bagRow .reord { flex-direction: row; padding-right: 0; gap: 4px; }
+.bagRow .reord button { width: 38px; height: 34px; }
+.bagRow .reord button:disabled { opacity: .35; }
+.bagRow .rm { background: none; border: none; color: var(--danger); font-size: 20px; min-width: 34px; min-height: 34px; }
+.alsoAt .bagSel { font-size: 13px; padding: 4px 8px; min-height: 36px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); max-width: 60%; }
+.listRow.on .ln { font-weight: 600; }
