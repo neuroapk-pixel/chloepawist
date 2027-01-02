@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.30';
+const APP_VERSION = '1.31';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -600,6 +600,8 @@ function toast(msg, undo, ms) {
   clearTimeout(toast.t);
   toast.t = setTimeout(() => el.classList.add('hidden'), ms || (undo ? 6000 : 2500));
 }
+// True while the box showing this marker is still open, so an Undo can put the thing back in the box.
+const boxShows = mark => !$('#sheetWrap').classList.contains('hidden') && ($('#sheet').innerHTML || '').includes(mark);
 function showBanner(msg) { const b = $('#banner'); b.textContent = msg; b.classList.toggle('hidden', !msg); }
 
 // Optional sections inside a list (e.g. Family, Friends, Work), set in Edit list.
@@ -771,7 +773,7 @@ function itemRow(it, opts = {}) {
   const stepsOpen = !it.done && !opts.noSteps && it.checklist?.length && S.openSteps?.has(it.id);
   if (it.checklist?.length) {
     const cnt = `☑ ${it.checklist.filter(c => c.done).length}/${it.checklist.length}`;
-    meta.push(it.done || opts.noSteps ? `<span>${cnt}</span>` : `<button class="stepsBtn" data-act="steps" aria-expanded="${stepsOpen ? 'true' : 'false'}">${cnt} steps ${stepsOpen ? '▴' : '▾'}</button>`);
+    meta.push(it.done || opts.noSteps ? `<span>${cnt}</span>` : `<button class="stepsBtn" data-act="steps" aria-expanded="${stepsOpen ? 'true' : 'false'}">${cnt} ${it.checklist.length === 1 ? 'item' : 'items'} ${stepsOpen ? '▴' : '▾'}</button>`);
   }
   { const np = photosOfItem(it.id).length; if (np) meta.push(`<span>📷 ${np}</span>`); }
   if (it.owner && it.owner !== 'shared' && !it.done) meta.push(`<span><i class="dot" style="background:${ownerColor(it.owner, true)}"></i> ${esc(ownerName(it.owner))}</span>`);
@@ -1269,6 +1271,8 @@ function openStores() {
     if (b.dataset.rm !== undefined) {
       const n = b.dataset.rm; const its = using(n); const main = shopList();
       if (its.length && !confirm(`Remove ${n}? Its ${its.length} item${its.length > 1 ? 's' : ''} will move to Any store.`)) return;
+      const before = its.map(i => ({ id: i.id, store: i.store || null, alsoAt: i.alsoAt || null, listId: i.listId }));
+      const storesBefore = [...(S.settings?.stores || DEFAULT_STORES)]; const addBefore = S.addStore;
       its.forEach(i => { const rest = itemStores(i).filter(z => normStore(z) !== normStore(n));
         patchItem(i.id, { store: rest[0] || null, alsoAt: rest.length > 1 ? rest.slice(1) : null, ...(main ? { listId: main.id } : {}) }); });
       const st = JSON.parse(JSON.stringify(S.settings || { people: {} }));
@@ -1276,6 +1280,12 @@ function openStores() {
       saveSettings(st);
       if (normStore(S.addStore) === normStore(n)) { S.addStore = ''; LS.set('addStore', ''); }
       draw(); render();
+      toast(`${n} removed`, () => {
+        const st2 = JSON.parse(JSON.stringify(S.settings || { people: {} })); st2.stores = storesBefore; saveSettings(st2);
+        before.forEach(w => patchItem(w.id, { store: w.store, alsoAt: w.alsoAt, listId: w.listId }));
+        if (addBefore && !S.addStore) { S.addStore = addBefore; LS.set('addStore', addBefore); }
+        if (boxShows('<h3>Stores</h3>')) draw(); render();
+      });
     }
   };
 }
@@ -1328,7 +1338,7 @@ function openRecipe(r, isNew = false, parent = null) {
     });
   };
   const draw = focus => {
-    $('#sheet').innerHTML = `<div class="sheetHead"><h3>${isNew ? 'New recipe' : 'Recipe'}</h3><button class="iconBtn" data-x="close">✕</button></div>
+    $('#sheet').innerHTML = `<div class="sheetHead" data-box="${esc(d.id)}"><h3>${isNew ? 'New recipe' : 'Recipe'}</h3><button class="iconBtn" data-x="close">✕</button></div>
       <div class="field"><label>Name</label><input type="text" id="rcName" value="${esc(d.name)}" placeholder="Recipe name"></div>
       <div class="field"><label>Websites</label>
         ${d.links.map((u, i) => `<div class="linkRow"><a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(linkLabel(u))}</a><button type="button" class="iconBtn" data-x="delLink" data-i="${i}" aria-label="Remove link">×</button></div>`).join('')}
@@ -1387,6 +1397,13 @@ function openRecipe(r, isNew = false, parent = null) {
     lastSaved = now; saveRecipe({ ...d, ingredients: d.ingredients.map(g => ({ ...g })), links: [...d.links] });
     if (final) toast(d.draft ? 'Kept as a draft in Recipes' : 'Changes kept');
   };
+  // Undo puts a removed ingredient or website back: in the box if it is still open, or on the saved recipe.
+  const restoreIn = (key, gone, at, same) => {
+    if (boxShows(`data-box="${d.id}"`)) { grab(); if (!d[key].some(same)) d[key].splice(Math.min(at, d[key].length), 0, gone); draw(); autosave(); return; }
+    const cur = S.recipes.get(d.id); if (!cur) return;
+    const arr = [...(cur[key] || [])]; if (arr.some(same)) return;
+    arr.splice(Math.min(at, arr.length), 0, gone); saveRecipe({ ...cur, [key]: arr }); render();
+  };
   openSheet('', () => draw(isNew ? (d.name ? '#rcIngN' : '#rcName') : null), parent, true);
   sheetOnClose = () => autosave(true);
   const sheet = $('#sheet');
@@ -1403,9 +1420,16 @@ function openRecipe(r, isNew = false, parent = null) {
     grab();
     if (x === 'sug') { const s = S.items.get(b.dataset.id); if (s) { $('#rcIngN').value = s.title; link = s.id; sugs(); $('#rcIngQ')?.focus(); } return; }
     if (x === 'addIng') { if (addIng()) { draw('#rcIngN'); autosave(); } }
-    if (x === 'delIng') { d.ingredients = d.ingredients.filter(g => g.id !== b.dataset.id); draw(); }
+    if (x === 'delIng') {
+      const at = d.ingredients.findIndex(g => g.id === b.dataset.id); const gone = d.ingredients[at];
+      d.ingredients = d.ingredients.filter(g => g.id !== b.dataset.id); draw(); autosave();
+      if (gone) toast(`Removed ${gone.name || 'ingredient'}`, () => restoreIn('ingredients', gone, at, z => z.id === gone.id));
+    }
     if (x === 'addLink') { if (addLink()) draw('#rcLink'); }
-    if (x === 'delLink') { d.links.splice(+b.dataset.i, 1); draw(); }
+    if (x === 'delLink') {
+      const at = +b.dataset.i; const [gone] = d.links.splice(at, 1); draw(); autosave();
+      if (gone) toast('Website removed', () => restoreIn('links', gone, at, z => z === gone));
+    }
     if (x === 'cookedToday') { d.lastCooked = todayStr(); draw(); }
     if (x === 'save') { if (commit()) { clearTimeout(timer); sheetOnClose = null; closeSheet(); isNew && (S.view = 'shop', S.shopTab = 'recipes'); render(); toast('Recipe saved'); } }
     if (x === 'toShop') { if (commit()) { clearTimeout(timer); openAddToShop(d); } }
@@ -1599,6 +1623,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
   draft.checklist = draft.checklist || [];
   const base = JSON.parse(JSON.stringify(draft));
   let viewPid = null; // a photo shown large inside the box
+  let clOrder = false; // ▲▼ on the items inside show only after Reorder, so nothing moves by accident
   const kindOf = () => byName(draft.listId)?.kind || 'general';
   const draw = () => {
     const k = kindOf();
@@ -1619,9 +1644,9 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
       <div class="row2" id="edEveryRow" style="margin-top:8px;align-items:center${rep === 'ndays' ? '' : ';display:none'}"><span>Every</span><input type="number" id="edEvery" inputmode="numeric" min="2" max="99" value="${esc(String(draft.repeat?.n || 3))}"><select id="edUnit">${REP_UNITS.map(u => `<option value="${u}" ${(draft.repeat?.unit || 'days') === u ? 'selected' : ''}>${u}</option>`).join('')}</select></div>
       ${rep === 'weekdays' ? `<div class="days">${DOW.map((d, i) => `<button type="button" data-day="${i}" class="${(draft.repeat.days || []).includes(i) ? 'on' : ''}">${d}</button>`).join('')}</div>` : ''}</div>`}
     ${draft.staple || k === 'shopping' ? '' : `<div class="field"><label>Priority</label>${segHtml('priority', [['high', 'High'], ['normal', 'Normal'], ['low', 'Low']], draft.priority || 'normal')}</div>`}
-    <div class="field"><label>Steps</label><div id="clRows">${draft.checklist.map((c, i) => `<div class="cl"><input type="checkbox" data-cl="${i}" ${c.done ? 'checked' : ''}><input type="text" data-clt="${i}" value="${esc(c.text)}"><button class="rm" data-clrm="${i}">×</button></div>`).join('')}</div>
-      <div class="cl"><textarea id="clNew" rows="1" placeholder="Add a step, or paste several lines"></textarea><button class="linkBtn" data-x="clAdd">Add</button></div></div>
-    <div class="field"><label>Notes</label><textarea id="edNotes">${esc(draft.notes || '')}</textarea><button type="button" class="linkBtn" data-x="notesToSteps">Turn note lines into steps</button></div>
+    <div class="field"><div class="clHead"><label>Items inside</label>${draft.checklist.length > 1 ? `<button type="button" class="secBtn" data-x="clOrder">${clOrder ? 'Finish' : 'Reorder'}</button>` : ''}</div><div id="clRows" data-box="${esc(draft.id)}">${draft.checklist.map((c, i) => `<div class="cl">${clOrder ? `<span class="reord"><button type="button" data-clup="${i}" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>▲</button><button type="button" data-cldn="${i}" aria-label="Move down" ${i === draft.checklist.length - 1 ? 'disabled' : ''}>▼</button></span>` : ''}<input type="checkbox" data-cl="${i}" ${c.done ? 'checked' : ''}><input type="text" data-clt="${i}" value="${esc(c.text)}"><button class="rm" data-clrm="${i}">×</button></div>`).join('')}</div>
+      <div class="cl"><textarea id="clNew" rows="1" placeholder="Add an item, or paste several lines"></textarea><button class="linkBtn" data-x="clAdd">Add</button></div></div>
+    <div class="field"><label>Notes</label><textarea id="edNotes">${esc(draft.notes || '')}</textarea><button type="button" class="linkBtn" data-x="notesToSteps">Turn note lines into items</button></div>
     <div class="field"><label>Photos</label>${(() => { const vp = viewPid && S.photos.find(p => p.id === viewPid); return vp ? `<img class="pbig" src="${vp.data}" alt=""><div class="row2"><button type="button" class="linkBtn" data-x="photoClose">Back to photos</button><button type="button" class="linkBtn" data-x="photoDel">Delete photo</button></div>` : ''; })()}<div class="pstrip">${photoThumbs(photosOfItem(draft.id), 'data-x')}<button type="button" class="pthumb padd" data-x="photoAdd" aria-label="Add a photo">📷<span>Add</span></button></div></div>
     <div class="btns"><button class="btn" data-x="save">Save</button></div>
     ${isNew ? '' : `<div class="btns">${draft.staple ? '' : `<button class="btn light" data-x="${draft.done ? 'untick' : 'tick'}">${draft.done || (k === 'checklist' && draft.checked) ? 'Untick' : 'Tick off'}</button>`}<button class="btn danger" data-x="delete">Delete</button></div>`}
@@ -1772,7 +1797,22 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
       grab(); const d = +b.dataset.day; const days = new Set(draft.repeat?.days || []);
       days.has(d) ? days.delete(d) : days.add(d); draft.repeat = { type: 'weekdays', days: [...days].sort() }; draw(); return;
     }
-    if (b.dataset.clrm !== undefined) { grab(); draft.checklist.splice(+b.dataset.clrm, 1); draw(); return; }
+    if (b.dataset.clup !== undefined || b.dataset.cldn !== undefined) {
+      grab(); const i = +(b.dataset.clup ?? b.dataset.cldn); const j = b.dataset.clup !== undefined ? i - 1 : i + 1;
+      if (j >= 0 && j < draft.checklist.length) [draft.checklist[i], draft.checklist[j]] = [draft.checklist[j], draft.checklist[i]];
+      draw(); return;
+    }
+    if (b.dataset.clrm !== undefined) {
+      grab(); const at = +b.dataset.clrm; const [gone] = draft.checklist.splice(at, 1); draw();
+      if (gone) toast(`Removed ${gone.text || 'item'}`, () => {
+        if (boxShows(`data-box="${draft.id}"`)) { grab(); if (!draft.checklist.some(c => c.id === gone.id)) draft.checklist.splice(Math.min(at, draft.checklist.length), 0, gone); draw(); return; }
+        // The box was closed and saved, so put the step back on the saved item.
+        const cur = S.items.get(draft.id); if (!cur) return;
+        const cl = [...(cur.checklist || [])]; if (cl.some(c => c.id === gone.id)) return;
+        cl.splice(Math.min(at, cl.length), 0, gone); patchItem(cur.id, { checklist: cl }); render();
+      });
+      return;
+    }
     const x = b.dataset.x;
     if (x === 'close') closeSheet();
     if (x === 'noDate') { grab(); EQ.noDate = true; auto.date = false; draft.date = null; draft.time = null; draft.endDate = null; draw(); }
@@ -1783,13 +1823,14 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
       if (!lines.length) { toast('Write one thing per line in Notes first'); return; }
       for (const t of lines) draft.checklist.push({ id: uid(6), text: t, done: false });
       draft.notes = '';
-      draw(); toast(`${lines.length} step${lines.length > 1 ? 's' : ''} made from the note`);
+      draw(); toast(`${lines.length} item${lines.length > 1 ? 's' : ''} made from the note`);
       return;
     }
     if (x === 'photoAdd') { grab(); pickPhoto({ itemId: draft.id, listId: draft.listId || null }, () => { if ($('#sheet') && document.getElementById('edTitle')) { grab(); draw(); } }); return; }
     if (x === 'photoView') { grab(); viewPid = b.dataset.pid; draw(); return; }
     if (x === 'photoClose') { grab(); viewPid = null; draw(); return; }
     if (x === 'photoDel') { grab(); if (deletePhoto(viewPid)) viewPid = null; draw(); return; }
+    if (x === 'clOrder') { grab(); clOrder = !clOrder; draw(); return; }
     if (x === 'clAdd') { grab(); for (const t of pasteLines($('#clNew').value)) draft.checklist.push({ id: uid(6), text: t, done: false }); draw(); setTimeout(() => $('#clNew')?.focus(), 30); }
     if (x === 'save') { if (commit()) { saved = true; if (isNew) LS.del('itemDraft'); closeSheet(); toast(isNew ? 'Added' : 'Saved'); } }
     if (x === 'discard') { saved = true; LS.del('itemDraft'); if (!S.items.has(draft.id)) photosOfItem(draft.id).forEach(p => store.del('meta', p.id)), S.photos = S.photos.filter(p => p.itemId !== draft.id); closeSheet(); setTimeout(newFromFab, 30); }
@@ -2177,7 +2218,7 @@ function openImport() {
       <p class="note">Choose a Todoist CSV export file. Each Todoist project is its own file.</p>
       <div class="field"><input type="file" id="impFile" accept=".csv,text/csv"></div>
       ${parsed ? `<div class="setCard"><b>${parsed.filter(p => p.indent <= 1).length} items found</b> in ${esc(fileName)}.
-        <p class="note">${parsed.filter(p => p.date).length} with dates, ${parsed.filter(p => p.repeat).length} repeating. Sub-tasks become checklist steps.${parsed.some(p => p.owner) ? ` For: ${ownerLine()}.` : ''}</p></div>
+        <p class="note">${parsed.filter(p => p.date).length} with dates, ${parsed.filter(p => p.repeat).length} repeating. Sub-tasks become items inside.${parsed.some(p => p.owner) ? ` For: ${ownerLine()}.` : ''}</p></div>
         ${groups.length ? `<div class="setCard"><h4>Where they go</h4>${groups.map((g, gi) => `<div class="field"><label>${esc(g.name || 'No list given')} (${parsed.filter(p => p.indent <= 1 && p.list === g.name).length})</label><select data-grp="${gi}">${listOpts(g.target)}</select>${g.target === '__new' ? `<p class="note">Makes a new list called "${esc(g.name || fileName)}".</p>` : ''}</div>`).join('')}</div>`
           : `<div class="field"><label>Put them in</label><select id="impList"><option value="__new">A new list called "${esc(fileName)}"</option>${ls.map(l => `<option value="${esc(l.id)}">${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}</select></div>`}
         ${dups.length ? `<div class="setCard"><h4>Looks already in ChloePawist (${dups.length})</h4><p class="note">These are left out. Tick any you want added anyway.</p>
@@ -2372,7 +2413,7 @@ function resetChecklist(id) {
   if (!on.length) return;
   const nItems = on.filter(i => i.checked).length;
   const nSteps = on.reduce((n, i) => n + (i.checklist || []).filter(c => c.done).length, 0);
-  const what = [nItems ? `${nItems} item${nItems > 1 ? 's' : ''}` : '', nSteps ? `${nSteps} step${nSteps > 1 ? 's' : ''}` : ''].filter(Boolean).join(' and ');
+  const what = [nItems ? `${nItems} item${nItems > 1 ? 's' : ''}` : '', nSteps ? `${nSteps} item${nSteps > 1 ? 's' : ''} inside items` : ''].filter(Boolean).join(' and ');
   if (!confirm(`Untick ${what} in ${pick || l?.name || 'this list'}?`)) return;
   const was = on.map(i => ({ id: i.id, checked: !!i.checked, checkedBy: i.checkedBy || null, checklist: JSON.parse(JSON.stringify(i.checklist || [])) }));
   on.forEach(i => patchItem(i.id, { checked: false, checkedBy: null, ...(stepsOn(i) ? { checklist: i.checklist.map(c => ({ ...c, done: false })) } : {}) }));
@@ -2489,7 +2530,7 @@ function handleItemClick(e, inSheet = false) {
   if (act === 'step') {
     const i = +e.target.closest('[data-act]').dataset.i;
     const cl = (it.checklist || []).map(c => ({ ...c }));
-    if (cl[i]) { cl[i].done = !cl[i].done; patchItem(it.id, { checklist: cl }); if (cl[i].done && cl.every(c => c.done)) toast("All steps done. Tick the item off when it's finished"); render(); }
+    if (cl[i]) { cl[i].done = !cl[i].done; patchItem(it.id, { checklist: cl }); if (cl[i].done && cl.every(c => c.done)) toast("Everything inside is ticked. Tick the item off when it's done"); render(); }
     return true;
   }
   if (it.trip && (act === 'open' || !act)) {
