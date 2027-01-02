@@ -4,7 +4,7 @@
 
 const FB_VER = '10.14.1';
 const COLLS = ['items', 'lists', 'meta'];
-const APP_VERSION = '1.33';
+const APP_VERSION = '1.34';
 
 const PALETTE = {
   sky: ['Sky', '#BFDDF7', '#3B7FC4'],
@@ -795,7 +795,7 @@ function itemRow(it, opts = {}) {
   }
   { const np = photosOfItem(it.id).length; if (np) meta.push(`<span>📷 ${np}</span>`); }
   // In a trip with bags, a small label says which bag it's in; tapping it picks another.
-  if (opts.bagSec && !it.done && !S.reorder) { const bg = bagOf(l, it, opts.bagSec); meta.unshift(`<button class="bagLbl ${bg ? '' : 'none'}" data-act="bag">🎒 ${esc(bg || 'Pick a bag')}</button>`); }
+  if (opts.bagSec && !it.done && !S.reorder && !bagOf(l, it, opts.bagSec)) meta.unshift(`<button class="bagLbl none" data-act="bag">🎒 Pick a bag</button>`);
   if (it.owner && it.owner !== 'shared' && !it.done) meta.push(`<span><i class="dot" style="background:${ownerColor(it.owner, true)}"></i> ${esc(ownerName(it.owner))}</span>`);
   // The start of the note, on the same small line. Its lines are joined, and "…" shows where it is cut.
   if (it.notes) {
@@ -1170,12 +1170,13 @@ function bagGroups(l, pick, items) {
   for (const g of groups) {
     if (!g.name && !g.items.length) continue;
     const live = g.items.filter(i => i.checked || !i.skipped); const t = live.filter(i => i.checked).length;
-    const title = g.name ? `${g.name} · ${t} of ${live.length}` : `Not sorted yet (${g.items.length})`;
+    const title = g.name ? (g.items.length ? `${g.name} · ${t} of ${live.length}` : `${g.name} · empty`) : `Not sorted yet (${g.items.length})`;
     const btns = [];
     if (first) { btns.push(`<button class="secBtn" data-act="bagEdit" data-id="${esc(l.id)}">🎒 Bags</button>`); if (items.length > 1) btns.push(`<button class="secBtn" data-act="toggleReorder">${S.reorder ? 'Finish' : 'Reorder'}</button>`); }
     if (g.name && !S.reorder) btns.push(`<button class="secBtn" data-act="bagAdd" data-id="${esc(l.id)}" data-bag="${esc(g.name)}" aria-label="Add to ${esc(g.name)}">+ Add</button>`);
-    h += sec(title, btns.length ? `<span class="secBtns">${btns.join('')}</span>` : '');
-    h += card(g.items.sort(ord).map(i => itemRow(i, { bagSec: pick, right: reordBtns() })), g.name ? `Nothing in ${g.name} yet. Tap the bag label on an item to put it here.` : '');
+    h += sec(title, btns.length ? `<span class="secBtns">${btns.join('')}</span>` : '', g.items.length ? '' : 'bagEmpty');
+    const right = S.reorder ? reordBtns().replace(/<\/div>$/, '<button class="bagMove" data-act="bag" aria-label="Move to another bag">Move</button></div>') : '';
+    h += card(g.items.sort(ord).map(i => itemRow(i, { bagSec: pick, right })), '');
     first = false;
   }
   return h;
@@ -1704,7 +1705,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     <div class="field"><div class="edq"><div class="qhl" id="edTitle_hl" aria-hidden="true"></div><input type="text" id="edTitle" placeholder="What needs doing?" value="${esc(draft.title)}" autocomplete="off"></div><div class="qchips" id="edTitle_chips"></div></div>
     ${draft.staple || k === 'shopping' ? '' : `<div class="field"><label>Who it's for</label>${segHtml('owner', [['shared', p.shared.name, ownerColor('shared')], ['pav', p.pav.name, ownerColor('pav')], ['chloe', p.chloe.name, ownerColor('chloe')]], draft.owner || 'shared')}</div>`}
     ${k === 'shopping' ? `<div class="field"><label>Store (optional)</label><select id="edStore"><option value="" ${itemStore(draft) ? '' : 'selected'}>Any store</option>${storeNames().map(n => `<option value="${esc(n)}" ${normStore(n) === normStore(itemStore(draft)) ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new">New store…</option></select></div>${itemStore(draft) && storeNames().length > 1 ? `<div class="field"><label>Also sold at</label><div class="alsoAt">${storeNames().filter(n => normStore(n) !== normStore(itemStore(draft))).map(n => `<label class="alsoChip"><input type="checkbox" data-also="${esc(n)}" ${(draft.alsoAt || []).some(z => normStore(z) === normStore(n)) ? 'checked' : ''}> ${esc(n)}</label>`).join('')}</div></div>` : ''}` : `<div class="field"><label>List</label><select id="edList"><option value="" ${byName(draft.listId) ? '' : 'selected'}>📥 No list</option>${ls.map(l => `<option value="${esc(l.id)}" ${l.id === draft.listId ? 'selected' : ''}>${esc(l.icon || '')} ${esc(l.name)}</option>`).join('')}${byName(draft.listId)?.archived ? `<option value="${esc(draft.listId)}" selected>${esc(byName(draft.listId).icon || '')} ${esc(byName(draft.listId).name)} (archived)</option>` : ''}</select></div>`}
-    ${secChips(byName(draft.listId)) ? `<div class="field"><label>In which sections</label><div class="alsoAt">${listSections(byName(draft.listId)).map(s => `<label class="alsoChip"><input type="checkbox" data-insec="${esc(s)}" ${inSec(byName(draft.listId), draft, s) ? 'checked' : ''}> ${esc(s)}</label>${bagsOf(byName(draft.listId), s).length ? `<select class="bagSel" data-bagfor="${esc(s)}" aria-label="Bag in ${esc(s)}"><option value="">🎒 Not sorted yet</option>${bagsOf(byName(draft.listId), s).map(b => `<option value="${esc(b)}" ${bagOf(byName(draft.listId), draft, s) === b ? 'selected' : ''}>🎒 ${esc(b)}</option>`).join('')}</select>` : ''}`).join('')}</div></div>` : listSections(byName(draft.listId)).length ? `<div class="field"><label>Section</label><select id="edSection"><option value="" ${secOf(byName(draft.listId), draft.section) ? '' : 'selected'}>None (shows under Other)</option>${listSections(byName(draft.listId)).map(s => `<option value="${esc(s)}" ${normSec(s) === normSec(draft.section) ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : ''}
+    ${secChips(byName(draft.listId)) ? `<div class="field"><label>In which sections</label><div class="alsoAt">${listSections(byName(draft.listId)).map(s => { const on = inSec(byName(draft.listId), draft, s), bs = bagsOf(byName(draft.listId), s); return bs.length ? `<div class="secWithBag${on ? ' on' : ''}"><label class="alsoChip"><input type="checkbox" data-insec="${esc(s)}" ${on ? 'checked' : ''}> ${esc(s)}</label><label class="bagPickRow"${on ? '' : ' hidden'}>Bag <select class="bagSel" data-bagfor="${esc(s)}" aria-label="Bag in ${esc(s)}"><option value="">Not sorted yet</option>${bs.map(b => `<option value="${esc(b)}" ${bagOf(byName(draft.listId), draft, s) === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label></div>` : `<label class="alsoChip"><input type="checkbox" data-insec="${esc(s)}" ${on ? 'checked' : ''}> ${esc(s)}</label>`; }).join('')}</div></div>` : listSections(byName(draft.listId)).length ? `<div class="field"><label>Section</label><select id="edSection"><option value="" ${secOf(byName(draft.listId), draft.section) ? '' : 'selected'}>None (shows under Other)</option>${listSections(byName(draft.listId)).map(s => `<option value="${esc(s)}" ${normSec(s) === normSec(draft.section) ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : ''}
     ${k === 'checklist' ? `<div class="field"><label><input type="checkbox" id="edOptional" ${draft.optional ? 'checked' : ''}> Optional, so it can be skipped</label></div>` : ''}
     ${k === 'shopping' ? `<div class="field"><label><input type="checkbox" id="edStaple" ${draft.staple ? 'checked' : ''}> Regular item (never ticked off)</label></div>` : ''}
     ${draft.staple || noDateKind(k) ? '' : `<div class="field"><label>${k === 'feast' ? "This year's date" : 'Date'}</label><div class="row2"><input type="date" id="edDate" value="${esc(draft.date || '')}">${k === 'cover' || k === 'birthday' || k === 'feast' ? '' : `<input type="time" id="edTime" value="${esc(draft.time || '')}">`}</div>
@@ -1803,7 +1804,8 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
       const sels = [...document.querySelectorAll('#sheet [data-bagfor]')];
       if (sels.length) {
         const m = { ...(draft.bags || {}) };
-        sels.forEach(el => { const k = bagKey(el.dataset.bagfor); if (el.value) m[k] = el.value; else delete m[k]; });
+        const ticked = s => { const c = [...document.querySelectorAll('#sheet [data-insec]')].find(x => normSec(x.dataset.insec) === normSec(s)); return !c || c.checked; };
+        sels.forEach(el => { const k = bagKey(el.dataset.bagfor); if (el.value && ticked(el.dataset.bagfor)) m[k] = el.value; else delete m[k]; });
         const same = JSON.stringify(Object.entries(m).sort()) === JSON.stringify(Object.entries(draft.bags || {}).sort());
         if (!same) draft.bags = m;
       }
@@ -1857,6 +1859,7 @@ function openEditor(it, isNew = false, restored = false, parent = null) {
     if (e.target.id === 'edTime') { EQ.noTime = true; auto.time = false; }
     if (e.target.id === 'edRepeat') EQ.noRepeat = true;
     if (e.target.id === 'edSection') EQ.noSec = true;
+    if (e.target.dataset?.insec != null) { const w = e.target.closest?.('.secWithBag'); if (w) { w.classList.toggle('on', e.target.checked); const r = w.querySelector('.bagPickRow'); if (r) r.hidden = !e.target.checked; } }
     if (e.target.id === 'edStore' && e.target.value === '__new') { grab(); const n = askStore(); if (n) draft.store = n; draw(); return; }
     if (e.target.id === 'edStore') { grab(); draw(); return; }
     if (['edList', 'edRepeat', 'edStaple', 'edDate'].includes(e.target.id)) {

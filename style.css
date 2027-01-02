@@ -375,5 +375,11 @@ h2.sec.overdue { color: var(--danger); }
 .bagRow .reord button { width: 38px; height: 34px; }
 .bagRow .reord button:disabled { opacity: .35; }
 .bagRow .rm { background: none; border: none; color: var(--danger); font-size: 20px; min-width: 34px; min-height: 34px; }
-.alsoAt .bagSel { font-size: 13px; padding: 4px 8px; min-height: 36px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); max-width: 60%; }
+.secWithBag { display: flex; flex-direction: column; gap: 6px; }
+.secWithBag.on { flex-basis: 100%; }
+.bagPickRow { display: flex; align-items: center; gap: 8px; margin-left: 14px; font-size: 14px; color: var(--ink2); }
+.bagPickRow[hidden] { display: none; }
+.bagPickRow .bagSel { font-size: 15px; padding: 6px 10px; min-height: 38px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); flex: 1; max-width: 240px; }
 .listRow.on .ln { font-weight: 600; }
+h2.sec.bagEmpty { margin-top: 10px; margin-bottom: 2px; opacity: .75; }
+.item .reord .bagMove { font-size: 12px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--ink2); width: auto; height: 34px; }
